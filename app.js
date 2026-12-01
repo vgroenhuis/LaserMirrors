@@ -18,7 +18,7 @@ const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, tags: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, tags: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
@@ -161,7 +161,34 @@ function resetTracking() { tracks.clear(); U = UP0.slice(); upSamples = 0; selec
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
-function cubeFromTag(d, prevX) {
+// The face's horizontal direction from the tag's horizontal edges in the image, given the table's
+// normal U (cam: focal length and centre of the processed picture). An image line and the camera
+// centre span a plane (normal nl); a horizontal 3D line in it runs along U x nl. Unlike the tag's
+// own pose, this does not depend on its depth tilt, which is poorly known for a tag seen face-on
+// (a few degrees there are centimetres at the next mirror). r0: the pose's estimate (sign, which
+// edges are horizontal). Returns null when the view is too flat to tell.
+function edgeHeading(d, r0, cam) {
+  const c = d.corners.map(p => [p.x - cam.cx, p.y - cam.cy]);
+  const pr = P => [cam.f * P[0] / P[2], cam.f * P[1] / P[2]];
+  const t = d.pose.t, p0 = pr(t), ph = pr(add(t, mul(r0, 0.01))), pv = pr(add(t, mul(U, 0.01)));
+  const h2 = [ph[0] - p0[0], ph[1] - p0[1]], v2 = [pv[0] - p0[0], pv[1] - p0[1]];
+  const cos2 = (a, b) => Math.abs(a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b) || 1);
+  let acc = [0, 0, 0];
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) % 4], e = [b[0] - a[0], b[1] - a[1]];
+    if (cos2(e, h2) <= cos2(e, v2)) continue;          // a vertical edge
+    const nl = norm(cross([a[0] / cam.f, a[1] / cam.f, 1], [b[0] / cam.f, b[1] / cam.f, 1]));
+    let dv = cross(U, nl); const s = len(dv);
+    if (s < 0.15) return null;                         // camera nearly level with the table
+    dv = mul(dv, 1 / s); if (dot(dv, r0) < 0) dv = mul(dv, -1);
+    acc = add(acc, mul(dv, Math.hypot(...e) * s));
+  }
+  if (len(acc) < 1e-9) return null;
+  const r = horiz(acc, U);
+  return dot(r, r0) > Math.cos(45 * Math.PI / 180) ? r : null;   // far off even the pose: distrust
+}
+
+function cubeFromTag(d, prevX, cam) {
   const xt = d.pose.R[0], yt = d.pose.R[1], zt = d.pose.R[2], t = d.pose.t;
   const out = norm(mul(zt, -1));                       // the face's outward normal
   if (dot(out, U) > 0.6) {                             // top face: tag's top edge to +Y, so x_t is +X
@@ -182,7 +209,8 @@ function cubeFromTag(d, prevX) {
   const th = S.turned ? k * Math.PI / 2 : 0;
   const Z = norm(add(mul(xt, Math.sin(th)), mul(yt, -Math.cos(th))));
   if (dot(Z, U) < 0.5) return null;                    // tilted far off the table's normal: not an upright cube
-  const r = horiz(add(mul(xt, Math.cos(th)), mul(yt, Math.sin(th))), U);
+  let r = horiz(add(mul(xt, Math.cos(th)), mul(yt, Math.sin(th))), U);
+  if (cam && S.edgeYaw) r = edgeHeading(d, r, cam) || r;
   const n = norm(cross(r, U));                         // outward normal, horizontal
   let X;
   if (S.turned) X = rotAbout(n, U, -k * Math.PI / 2);
@@ -215,7 +243,7 @@ function detectAndTrack(now, pw, ph, sx) {
     let cube = null;
     if (ok) {
       const tr = tracks.get(d.id);
-      cube = cubeFromTag(d, tr && tr.X);
+      cube = cubeFromTag(d, tr && tr.X, {f, cx: pw / 2, cy: ph / 2});
       if (cube) {
         // learn the table's normal from upright side tags (their in-plane axis is accurate)
         const a = upSamples < 30 ? 0.15 : 0.02 * cube.w;
