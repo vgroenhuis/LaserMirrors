@@ -18,7 +18,7 @@ const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, edgeYaw: true, tags: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
@@ -155,9 +155,11 @@ function saveShot(DW, DH) {
 // ---------- tracking ----------
 const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
 let U = UP0.slice(), upSamples = 0;
+// The table plane: dot(U, p) = tableH for points on it (camera at the origin). Learnt like U.
+let tableH = null, hSamples = 0;
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); U = UP0.slice(); upSamples = 0; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); U = UP0.slice(); upSamples = 0; tableH = null; hSamples = 0; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -221,6 +223,16 @@ function cubeFromTag(d, prevX, cam) {
   return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
 }
 
+// All cubes stand on one flat table: put each cube centre at the same height above the table
+// plane (averaged over all tags and frames), so beams leave and meet cubes at one height and the
+// cubes neither float nor sink. Only the height is set; moving a cube along its viewing ray to the
+// plane instead would also fix its distance, but needs the table's tilt to well under a degree
+// (at a 25 degree view, 1 degree is 15+ mm along the ray), worse than a tag's own depth.
+function onTable(c) {
+  if (!S.flat || tableH === null || hSamples < 10) return c;
+  return sub(c, mul(U, dot(c, U) - (tableH + HALF)));
+}
+
 function detectAndTrack(now, pw, ph, sx) {
   const pctx = procCanvas.getContext('2d', {willReadFrequently: true});
   pctx.drawImage(source, 0, 0, pw, ph);
@@ -248,6 +260,8 @@ function detectAndTrack(now, pw, ph, sx) {
         // learn the table's normal from upright side tags (their in-plane axis is accurate)
         const a = upSamples < 30 ? 0.15 : 0.02 * cube.w;
         U = norm(lerp3(U, cube.Z, a)); upSamples++;
+        const h = dot(cube.c, U) - HALF, b = hSamples < 30 ? 0.15 : 0.02 * cube.w;
+        tableH = tableH === null ? h : tableH + (h - tableH) * b; hSamples++;
         if (!obs.has(d.id)) obs.set(d.id, []);
         obs.get(d.id).push(cube);
       }
@@ -260,7 +274,7 @@ function detectAndTrack(now, pw, ph, sx) {
   for (const [id, list] of obs) {
     let W = 0, c = [0, 0, 0], X = [0, 0, 0];
     for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); }
-    c = mul(c, 1 / W); X = horiz(X, U);
+    c = onTable(mul(c, 1 / W)); X = horiz(X, U);
     let tr = tracks.get(id);
     if (!tr) { tr = {c, X, n: 0, confirmed: false}; tracks.set(id, tr); }
     const jump = len(sub(c, tr.c)) > 0.03 || dot(X, tr.X) < Math.cos(15 * Math.PI / 180);
@@ -276,7 +290,7 @@ function detectAndTrack(now, pw, ph, sx) {
     // a hidden cube where another cube is now seen cannot still be there
     for (const [id2, t2] of tracks) if (id2 !== id && t2.seenNow && len(sub(t2.c, tr.c)) < 0.035) { tracks.delete(id); break; }
   }
-  for (const tr of tracks.values()) tr.X = horiz(tr.X, U);
+  for (const tr of tracks.values()) { tr.X = horiz(tr.X, U); tr.c = onTable(tr.c); }
 }
 
 // ---------- field-of-view calibration ----------
