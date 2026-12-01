@@ -1,0 +1,568 @@
+'use strict';
+// Laser Mirrors AR: finds AprilTag cubes (tag16h5, 40 mm, one id on all faces, side tags turned
+// a quarter turn per face) in a live camera image, keeps them while their tags are hidden,
+// traces the laser from the laser cube over the mirror cubes and draws it as a glowing beam.
+//
+// Everything is computed in the camera frame (metres; x right, y down, z forward). "Up" is the
+// table's normal, U, learnt from the side tags (their upright axis is accurate). Each cube is
+// its centre c and its +X axis (horizontal); its +Z is U.
+//
+// Geometry (CAD generators, closer.ram.eemcs.utwente.nl): cube 40 mm with a 30 mm black tag
+// square on each face. The laser holder's beam leaves the front face of its housing (19.5 mm from
+// the tile's centre) along the tile's +X, 20 mm above the tile top; a mirror holder keeps a 40 mm
+// disc upright along the tile's diagonal with its centre 20 mm above the tile top.
+
+const $ = id => document.getElementById(id);
+const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
+
+// ---------- settings ----------
+const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
+  margin: 30, confirm: 2, turned: true, tags: false, camres: '1280x720', procw: '960'};
+const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const S = load('laserMirrors.settings', DEFAULTS);
+const CFG = load('laserMirrors.cubes', {});   // id -> {role: 'laser'|'mirror'|'none', turn: 0..3, oneSide}
+const cubeCfg = id => CFG[id] || {role: id === 0 ? 'laser' : 'mirror', turn: 0, oneSide: false};
+
+for (const k of Object.keys(DEFAULTS)) {
+  const el = $(k); if (!el) continue;
+  if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k];
+  const show = () => { const sp = document.querySelector(`[data-for="${k}"]`); if (sp) sp.textContent = el.value; };
+  show();
+  el.addEventListener('input', () => {
+    S[k] = el.type === 'checkbox' ? el.checked : (el.tagName === 'SELECT' ? el.value : parseFloat(el.value));
+    if (!Number.isFinite(S[k]) && el.type !== 'checkbox' && el.tagName !== 'SELECT') S[k] = DEFAULTS[k];
+    show(); save('laserMirrors.settings', S);
+    if (k === 'camres' && stream) startCamera();
+  });
+}
+
+// ---------- small vector helpers ----------
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = a => Math.hypot(a[0], a[1], a[2]);
+const norm = a => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const lerp3 = (a, b, t) => add(a, mul(sub(b, a), t));
+const horiz = (v, U) => norm(sub(v, mul(U, dot(v, U))));           // v projected on the table plane
+const rotAbout = (v, U, a) => add(mul(v, Math.cos(a)), mul(cross(U, v), Math.sin(a)));  // v horizontal
+
+// ---------- detector ----------
+let api = null;
+AprilTagWasm().then(M => {
+  api = {M,
+    init: M.cwrap('atagjs_init', 'number', []),
+    opts: M.cwrap('atagjs_set_detector_options', 'number', Array(7).fill('number')),
+    pose: M.cwrap('atagjs_set_pose_info', 'number', Array(4).fill('number')),
+    buf: M.cwrap('atagjs_set_img_buffer', 'number', ['number', 'number', 'number']),
+    size: M.cwrap('atagjs_set_tag_size', null, ['number', 'number']),
+    detect: M.cwrap('atagjs_detect', 'number', [])};
+  api.init();
+  api.opts(2.0, 0.0, 1, 1, 0, 1, 0);   // decimate, sigma, threads, refine edges, max detections, pose, solutions
+  for (let i = 0; i < 30; i++) api.size(i, TAG);
+  $('hud').textContent = 'Detector ready';
+  if (pendingSource) { useSource(pendingSource); pendingSource = null; }
+});
+function readDetections() {
+  const p = api.detect();
+  const n = api.M.getValue(p, 'i32');
+  if (!n) return [];
+  const sp = api.M.getValue(p + 4, 'i32');
+  return JSON.parse(new TextDecoder().decode(new Uint8Array(api.M.HEAPU8.buffer, sp, n)));
+}
+
+// ---------- sources: camera, video file, photo ----------
+const video = $('cam');
+let source = null, stream = null, facing = 'environment', pendingSource = null;
+const srcSize = () => source ? (source.videoWidth !== undefined ? [source.videoWidth, source.videoHeight] : [source.naturalWidth, source.naturalHeight]) : [0, 0];
+function useSource(el) {
+  if (!api) { pendingSource = el; return; }
+  source = el; $('start').style.display = 'none'; resetTracking();
+}
+async function startCamera() {
+  try {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    const [w, h] = S.camres.split('x').map(Number);
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing, width: {ideal: w}, height: {ideal: h}}, audio: false});
+    video.srcObject = stream; video.src = '';
+    await video.play();
+    useSource(video);
+  } catch (e) {
+    $('err').textContent = 'Camera error: ' + e.message + (location.protocol === 'http:' && location.hostname !== 'localhost' ? ' (the camera needs HTTPS)' : '');
+  }
+}
+function openFile(f) {
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (f.type.startsWith('image/')) { const img = new Image(); img.onload = () => useSource(img); img.src = url; }
+  else { video.srcObject = null; video.src = url; video.play().then(() => useSource(video)).catch(e => $('err').textContent = e.message); }
+}
+$('go').onclick = startCamera;
+$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; startCamera(); };
+$('goFile').onclick = $('openFile').onclick = () => $('file').click();
+$('file').onchange = e => openFile(e.target.files[0]);
+// ?src=<url of a photo or video> (testing)
+const qs = new URLSearchParams(location.search).get('src');
+if (qs) {
+  if (/\.(mp4|webm|mov)$/i.test(qs)) { video.src = qs; video.play().then(() => useSource(video)); }
+  else { const img = new Image(); img.onload = () => useSource(img); img.src = qs; }
+}
+
+// ---------- settings panel, fullscreen ----------
+function setPanel(open) {
+  $('bar').classList.toggle('collapsed', !open);
+  $('panelBtn').innerHTML = open ? 'Settings &#9662;' : 'Settings &#9652;';
+  save('laserMirrors.panel', {open});
+}
+setPanel(load('laserMirrors.panel', {open: innerWidth >= 900}).open);
+$('panelBtn').onclick = () => setPanel($('bar').classList.contains('collapsed'));
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) { $('fs').disabled = true; $('fsLabel').classList.add('off'); }
+const syncFs = () => { $('fs').checked = !!fsElement(); };
+$('fs').onchange = () => {
+  const r = document.documentElement;
+  try {
+    if ($('fs').checked) (r.requestFullscreen ? r.requestFullscreen() : r.webkitRequestFullscreen())?.catch?.(syncFs);
+    else if (fsElement()) (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())?.catch?.(syncFs);
+  } catch (e) {}
+  setTimeout(syncFs, 1000);
+};
+['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, syncFs));
+$('reset').onclick = resetTracking;
+
+// ---------- tracking ----------
+const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
+let U = UP0.slice(), upSamples = 0;
+const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
+let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
+function resetTracking() { tracks.clear(); U = UP0.slice(); upSamples = 0; selected = null; hideCfg(); }
+
+// One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
+// y down, z into the tag; R[j] is axis j in camera coordinates.
+function cubeFromTag(d, prevX) {
+  const xt = d.pose.R[0], yt = d.pose.R[1], zt = d.pose.R[2], t = d.pose.t;
+  const out = norm(mul(zt, -1));                       // the face's outward normal
+  if (dot(out, U) > 0.6) {                             // top face: tag's top edge to +Y, so x_t is +X
+    return {face: 4, c: sub(t, mul(U, HALF)), X: horiz(xt, U), Z: out, w: 0.4};
+  }
+  // Side face k (+X, +Y, -X, -Y counterclockwise from above), tag turned k quarter turns
+  // counterclockwise as seen from outside (when turned): the cube's +Z in tag axes is
+  // sin(th) x_t - cos(th) y_t, the face's horizontal "right" is cos(th) x_t + sin(th) y_t.
+  let k = 0;
+  if (S.turned) {
+    let best = -2;
+    for (let i = 0; i < 4; i++) {
+      const th = i * Math.PI / 2;
+      const z = add(mul(xt, Math.sin(th)), mul(yt, -Math.cos(th)));
+      if (dot(z, U) > best) { best = dot(z, U); k = i; }
+    }
+  }
+  const th = S.turned ? k * Math.PI / 2 : 0;
+  const Z = norm(add(mul(xt, Math.sin(th)), mul(yt, -Math.cos(th))));
+  if (dot(Z, U) < 0.5) return null;                    // tilted far off the table's normal: not an upright cube
+  const r = horiz(add(mul(xt, Math.cos(th)), mul(yt, Math.sin(th))), U);
+  const n = norm(cross(r, U));                         // outward normal, horizontal
+  let X;
+  if (S.turned) X = rotAbout(n, U, -k * Math.PI / 2);
+  else {                                               // the four sides look alike: keep the heading closest to the last one
+    k = 0; X = n;
+    if (prevX) for (let i = 1; i < 4; i++) { const Xi = rotAbout(n, U, -i * Math.PI / 2); if (dot(Xi, prevX) > dot(X, prevX)) { X = Xi; k = i; } }
+  }
+  return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
+}
+
+function detectAndTrack(now, pw, ph, sx) {
+  const pctx = procCanvas.getContext('2d', {willReadFrequently: true});
+  pctx.drawImage(source, 0, 0, pw, ph);
+  const px = pctx.getImageData(0, 0, pw, ph).data;
+  if (!gray || gray.length !== pw * ph) gray = new Uint8Array(pw * ph);
+  for (let i = 0, j = 0; j < gray.length; i += 4, j++) gray[j] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
+  const f = (pw / 2) / Math.tan(S.fov * Math.PI / 360);
+  api.pose(f, f, pw / 2, ph / 2);
+  api.M.HEAPU8.set(gray, api.buf(pw, ph, pw));
+  let dets = [];
+  try { dets = readDetections(); } catch (e) { console.error(e); }
+
+  const obs = new Map();   // id -> [cube sightings]
+  lastTags = [];
+  for (const d of dets) {
+    const c = d.corners;
+    const sides = c.map((p, i) => Math.hypot(p.x - c[(i + 1) % 4].x, p.y - c[(i + 1) % 4].y));
+    const ok = d.id <= 29 && d.margin >= S.margin && Math.min(...sides) >= 8 &&
+      Math.min(...sides) / Math.max(...sides) > 0.3 && d.pose && d.pose.t[2] > 0;
+    let cube = null;
+    if (ok) {
+      const tr = tracks.get(d.id);
+      cube = cubeFromTag(d, tr && tr.X);
+      if (cube) {
+        // learn the table's normal from upright side tags (their in-plane axis is accurate)
+        const a = upSamples < 30 ? 0.15 : 0.02 * cube.w;
+        U = norm(lerp3(U, cube.Z, a)); upSamples++;
+        if (!obs.has(d.id)) obs.set(d.id, []);
+        obs.get(d.id).push(cube);
+      }
+    }
+    lastTags.push({id: d.id, corners: c.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
+  }
+
+  for (const tr of tracks.values()) tr.seenNow = false;
+  for (const [id, list] of obs) {
+    let W = 0, c = [0, 0, 0], X = [0, 0, 0];
+    for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); }
+    c = mul(c, 1 / W); X = horiz(X, U);
+    let tr = tracks.get(id);
+    if (!tr) { tr = {c, X, n: 0, confirmed: false}; tracks.set(id, tr); }
+    const jump = len(sub(c, tr.c)) > 0.03 || dot(X, tr.X) < Math.cos(15 * Math.PI / 180);
+    if (jump) { tr.c = c; tr.X = X; }
+    else { tr.c = lerp3(tr.c, c, 0.35); tr.X = horiz(lerp3(tr.X, X, 0.3), U); }
+    tr.n++; tr.lastSeen = now; tr.seenNow = true;
+    if (tr.n >= S.confirm) tr.confirmed = true;
+  }
+  for (const [id, tr] of tracks) {
+    if (tr.seenNow) continue;
+    tr.n = 0;
+    if (!tr.confirmed || now - tr.lastSeen > S.hold * 1000) { tracks.delete(id); continue; }
+    // a hidden cube where another cube is now seen cannot still be there
+    for (const [id2, t2] of tracks) if (id2 !== id && t2.seenNow && len(sub(t2.c, tr.c)) < 0.035) { tracks.delete(id); break; }
+  }
+  for (const tr of tracks.values()) tr.X = horiz(tr.X, U);
+}
+
+// ---------- laser path ----------
+// Traced in the table plane (basis E1, E2 with U up), each element at its own height.
+function traceBeams() {
+  const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
+  const to2 = v => [dot(v, E1), dot(v, E2)];
+  const to3 = (p, z) => add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, z));
+  const beamUp = HALF + S.beamH / 1000;
+  const mirrors = [], lasers = [];
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    const cfg = cubeCfg(id);
+    const X2 = to2(tr.X), a0 = Math.atan2(X2[1], X2[0]);
+    const el = {id, p: to2(tr.c), z: dot(tr.c, U) + beamUp, cfg};
+    if (cfg.role === 'mirror') {
+      const a = a0 + Math.PI / 4 + cfg.turn * Math.PI / 2;
+      el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
+      mirrors.push(el);
+    } else if (cfg.role === 'laser') {
+      const a = a0 + cfg.turn * Math.PI / 2;
+      el.d = [Math.cos(a), Math.sin(a)];
+      lasers.push(el);
+    }
+  }
+  const d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
+  const segs = [], flares = [];
+  const snap = S.snap / 1000;
+  for (const L of lasers) {
+    let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0;
+    flares.push({P: to3(p, z), s: 0.6, a: 1});
+    for (let bounce = 0; bounce < 30; bounce++) {
+      let best = null;
+      for (const m of mirrors) {
+        if (m === last) continue;
+        const den = d2(d, m.N); if (Math.abs(den) < 1e-6) continue;
+        const t = d2([m.p[0] - p[0], m.p[1] - p[1]], m.N) / den;
+        if (t <= 1e-3 || (best && t >= best.t)) continue;
+        const s = d2([p[0] + d[0] * t - m.p[0], p[1] + d[1] * t - m.p[1]], m.T);
+        if (Math.abs(s) <= R_MIRROR + snap) best = {t, m, s};
+      }
+      for (const o of lasers) {   // another laser's housing blocks the beam (about 39 x 24 mm)
+        if (o === L && bounce === 0) continue;
+        const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
+        if (t > 1e-3 && (!best || t < best.t)) best = {t, housing: o};
+      }
+      if (!best) {
+        const q = [p[0] + d[0] * S.maxLen, p[1] + d[1] * S.maxLen];
+        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + S.maxLen, fade: true});
+        break;
+      }
+      if (best.housing) {
+        const q = [p[0] + d[0] * best.t, p[1] + d[1] * best.t];
+        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + best.t});
+        flares.push({P: to3(q, z), s: 0.8, a: 0.7});
+        break;
+      }
+      const m = best.m, lim = R_MIRROR * 0.85;
+      const s = Math.max(-lim, Math.min(lim, best.s));   // snap a near miss onto the disc
+      const q = [m.p[0] + m.T[0] * s, m.p[1] + m.T[1] * s];
+      let di = [q[0] - p[0], q[1] - p[1]]; const dl = Math.hypot(di[0], di[1]); di = [di[0] / dl, di[1] / dl];
+      segs.push({A: to3(p, z), B: to3(q, m.z), u0: u, u1: u + dl});
+      u += dl;
+      const front = d2(di, m.N) < 0;
+      if (m.cfg.oneSide && !front) { flares.push({P: to3(q, m.z), s: 0.9, a: 0.6}); break; }
+      const k = 2 * d2(di, m.N);
+      d = [di[0] - k * m.N[0], di[1] - k * m.N[1]];
+      p = q; z = m.z; last = m;
+      flares.push({P: to3(q, m.z), s: 1.3, a: 1.2});
+    }
+  }
+  return {segs, flares};
+}
+// 2D ray against an oriented rectangle (centre c, axis a, half sizes hx, hy); entry distance or -1
+function rayBox(p, d, c, a, hx, hy) {
+  const b = [-a[1], a[0]], r = [p[0] - c[0], p[1] - c[1]];
+  const po = [r[0] * a[0] + r[1] * a[1], r[0] * b[0] + r[1] * b[1]], dd = [d[0] * a[0] + d[1] * a[1], d[0] * b[0] + d[1] * b[1]];
+  let t0 = -Infinity, t1 = Infinity;
+  for (const [o, v, h] of [[po[0], dd[0], hx], [po[1], dd[1], hy]]) {
+    if (Math.abs(v) < 1e-9) { if (Math.abs(o) > h) return -1; continue; }
+    let ta = (-h - o) / v, tb = (h - o) / v; if (ta > tb) [ta, tb] = [tb, ta];
+    t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+  }
+  return t1 >= t0 && t0 > 0 ? t0 : -1;
+}
+
+// ---------- WebGL rendering ----------
+const glc = $('gl'), ov = $('ov'), octx = ov.getContext('2d');
+const procCanvas = document.createElement('canvas');
+let gray = null;
+const gl = glc.getContext('webgl2', {antialias: true, alpha: false, premultipliedAlpha: false});
+if (!gl) $('err').textContent = 'WebGL2 is not available in this browser.';
+const PROJ = `uniform vec4 uK; uniform vec2 uWH;
+vec4 project(vec3 p) { // camera frame (x right, y down, z forward) -> clip space; near 2 cm, far 20 m
+  float n = 0.02, f = 20.0;
+  return vec4(2.0*uK.x*p.x/uWH.x + (2.0*uK.z/uWH.x - 1.0)*p.z, -2.0*uK.y*p.y/uWH.y + (1.0 - 2.0*uK.w/uWH.y)*p.z,
+              (p.z*(f + n) - 2.0*f*n)/(f - n), p.z); }`;
+function program(vs, fs) {
+  const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, vs)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return {p, u};
+}
+let progVideo, progDepth, progBeam, tex, vbo;
+if (gl) {
+  progVideo = program(`in vec2 aP; out vec2 vT; void main(){ vT = vec2(aP.x*0.5 + 0.5, 0.5 - aP.y*0.5); gl_Position = vec4(aP, 0.0, 1.0); }`,
+    `in vec2 vT; uniform sampler2D uTex; uniform float uDark; out vec4 o; void main(){ o = vec4(texture(uTex, vT).rgb*(1.0 - uDark), 1.0); }`);
+  progDepth = program(`in vec3 aP; ${PROJ} void main(){ gl_Position = project(aP); }`, `out vec4 o; void main(){ o = vec4(0.0); }`);
+  progBeam = program(`in vec3 aP; in vec4 aA; out vec4 vA; ${PROJ} void main(){ vA = aA; gl_Position = project(aP); }`,
+    `in vec4 vA; uniform float uTime, uGain; out vec4 o;
+     void main() {
+       vec3 c;
+       if (vA.z < 0.5) {            // beam: x across (-1..1), y along (m), w intensity
+         float r = abs(vA.x);
+         float core = exp(-pow(r/0.2, 2.0));
+         float strands = 0.8 + 0.2*sin(vA.x*48.0 + 2.0*sin(vA.y*25.0 - uTime*2.0));
+         float flow = 0.88 + 0.12*sin(vA.y*70.0 - uTime*10.0);
+         float halo = 0.5*exp(-pow(r/0.45, 2.0)) + 0.16*(1.0 - r)*(1.0 - r);
+         c = vec3(1.0, 0.92, 1.0)*core*1.25*strands + vec3(0.6, 0.2, 1.0)*halo*flow;
+       } else {                      // flare: x, y in -1..1
+         float r = length(vA.xy);
+         float rays = pow(max(0.0, 1.0 - abs(vA.x*vA.y)*40.0), 2.0)*(1.0 - r);
+         c = vec3(1.0, 0.88, 1.0)*exp(-r*r*14.0)*1.3 + vec3(0.62, 0.25, 1.0)*(exp(-r*4.0)*0.45 + rays*0.35);
+         c *= smoothstep(1.0, 0.7, r);
+       }
+       o = vec4(c*vA.w*uGain, 1.0);
+     }`);
+  tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  vbo = gl.createBuffer();
+}
+function drawArrays(prog, data, stride, attrs, mode = gl.TRIANGLES) {
+  gl.useProgram(prog.p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
+  const locs = [];
+  for (const [name, size, off] of attrs) {
+    const loc = gl.getAttribLocation(prog.p, name); if (loc < 0) continue;
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, off * 4); locs.push(loc);
+  }
+  gl.drawArrays(mode, 0, data.length / stride);
+  locs.forEach(l => gl.disableVertexAttribArray(l));
+}
+
+// The real things in front of the beam, drawn into the depth buffer only, so beams pass behind them.
+function occluders() {
+  const tri = [];
+  const box = (c, ax, ay, az, hx, hy, hz) => {
+    const P = (i, j, k) => add(add(add(c, mul(ax, i * hx)), mul(ay, j * hy)), mul(az, k * hz));
+    const v = [P(-1, -1, -1), P(1, -1, -1), P(1, 1, -1), P(-1, 1, -1), P(-1, -1, 1), P(1, -1, 1), P(1, 1, 1), P(-1, 1, 1)];
+    for (const [a, b, cc, d] of [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+      tri.push(...v[a], ...v[b], ...v[cc], ...v[a], ...v[cc], ...v[d]);
+  };
+  const beamUp = HALF + S.beamH / 1000;
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    const Z = U, X = tr.X, Y = cross(Z, X), cfg = cubeCfg(id);
+    box(tr.c, X, Y, Z, HALF - 0.0008, HALF - 0.0008, HALF - 0.0008);
+    if (cfg.role === 'none') continue;
+    const top = add(tr.c, mul(Z, HALF));
+    box(add(top, mul(Z, 0.0023)), X, Y, Z, 0.0195, 0.0195, 0.0023);        // the tile
+    if (cfg.role === 'laser') {
+      const D = rotAbout(X, Z, cfg.turn * Math.PI / 2);
+      box(add(top, mul(Z, 0.019)), D, cross(Z, D), Z, 0.019, 0.0115, 0.0145);   // the housing
+    } else {
+      const T = rotAbout(X, Z, Math.PI / 4 + cfg.turn * Math.PI / 2), N = cross(Z, T);
+      box(add(top, mul(Z, 0.008)), T, N, Z, 0.018, 0.004, 0.0035);               // the cradle
+      const m = add(tr.c, mul(Z, beamUp)), n = 24, r = R_MIRROR - 0.0005, h = 0.0012;   // the disc
+      for (let i = 0; i < n; i++) {
+        const a0 = 2 * Math.PI * i / n, a1 = 2 * Math.PI * (i + 1) / n;
+        const q = (a, s) => add(add(add(m, mul(T, r * Math.cos(a))), mul(Z, r * Math.sin(a))), mul(N, s * h));
+        tri.push(...m.map((x, j) => x + N[j] * h), ...q(a0, 1), ...q(a1, 1));
+        tri.push(...m.map((x, j) => x - N[j] * h), ...q(a1, -1), ...q(a0, -1));
+        tri.push(...q(a0, 1), ...q(a0, -1), ...q(a1, -1), ...q(a0, 1), ...q(a1, -1), ...q(a1, 1));
+      }
+    }
+  }
+  return new Float32Array(tri);
+}
+
+function beamGeometry(segs, flares) {
+  const out = [], W = S.beamD / 1000 / 0.36;   // half width of the glow; the bright core is about beamD across
+  const pull = (P, s) => mul(P, 1 - s / len(P));   // a few mm towards the camera: not hidden by the surface it hits
+  const vtx = (P, a) => out.push(P[0], P[1], P[2], a[0], a[1], a[2], a[3]);
+  for (const g of segs) {
+    let A = g.A, B = g.B;
+    if (A[2] < 0.03 && B[2] < 0.03) continue;
+    const D = sub(B, A);
+    const sA = mul(norm(cross(D, A)), W), sB = mul(norm(cross(D, B)), W);
+    const pa = pull(A, 0.004), pb = pull(B, 0.004);
+    const a0 = [-1, g.u0, 0, 1], a1 = [1, g.u0, 0, 1], b0 = [-1, g.u1, 0, g.fade ? 0 : 1], b1 = [1, g.u1, 0, g.fade ? 0 : 1];
+    const v = [[sub(pa, sA), a0], [add(pa, sA), a1], [add(pb, sB), b1], [sub(pb, sB), b0]];
+    for (const i of [0, 1, 2, 0, 2, 3]) vtx(v[i][0], v[i][1]);
+  }
+  for (const fl of flares) {
+    const P = pull(fl.P, 0.012), s = W * fl.s * 1.6;
+    if (P[2] < 0.03) continue;
+    const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (const i of [0, 1, 2, 0, 2, 3]) vtx(add(P, [c[i][0] * s, c[i][1] * s, 0]), [c[i][0], c[i][1], 1, fl.a]);
+  }
+  return new Float32Array(out);
+}
+
+function render(now, DW, DH, beams, upload) {
+  if (glc.width !== DW || glc.height !== DH) { glc.width = DW; glc.height = DH; upload = true; }
+  gl.viewport(0, 0, DW, DH);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  if (upload) try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source); } catch (e) {}
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  gl.useProgram(progVideo.p); gl.uniform1f(progVideo.u.uDark, S.darken / 100);
+  drawArrays(progVideo, new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]), 2, [['aP', 2, 0]]);
+
+  const f = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+  const setK = pr => { gl.useProgram(pr.p); gl.uniform4f(pr.u.uK, f, f, DW / 2, DH / 2); gl.uniform2f(pr.u.uWH, DW, DH); };
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  gl.colorMask(false, false, false, false); gl.depthMask(true);
+  setK(progDepth);
+  const occ = occluders();
+  if (occ.length) drawArrays(progDepth, occ, 3, [['aP', 3, 0]]);
+  gl.colorMask(true, true, true, true); gl.depthMask(false);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  setK(progBeam);
+  gl.uniform1f(progBeam.u.uTime, now / 1000); gl.uniform1f(progBeam.u.uGain, S.gain);
+  const bg = beamGeometry(beams.segs, beams.flares);
+  if (bg.length) drawArrays(progBeam, bg, 7, [['aP', 3, 0], ['aA', 4, 3]]);
+  gl.depthMask(true); gl.disable(gl.BLEND);
+}
+
+// ---------- overlay: tags, cubes (hidden ones dashed), the selected cube ----------
+let selected = null;
+function projector(DW, DH) {
+  const f = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+  return P => P[2] > 0.02 ? [f * P[0] / P[2] + DW / 2, f * P[1] / P[2] + DH / 2] : null;
+}
+function cubeEdges(tr) {
+  const Z = U, X = tr.X, Y = cross(Z, X), P = (i, j, k) => add(add(add(tr.c, mul(X, i * HALF)), mul(Y, j * HALF)), mul(Z, k * HALF));
+  const v = [P(-1, -1, -1), P(1, -1, -1), P(1, 1, -1), P(-1, 1, -1), P(-1, -1, 1), P(1, -1, 1), P(1, 1, 1), P(-1, 1, 1)];
+  return [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]].map(([a, b]) => [v[a], v[b]]);
+}
+function drawOverlay(DW, DH, now) {
+  if (ov.width !== DW || ov.height !== DH) { ov.width = DW; ov.height = DH; }
+  octx.clearRect(0, 0, DW, DH);
+  const proj = projector(DW, DH), lw = Math.max(1.5, DW / 640);
+  octx.lineWidth = lw; octx.font = `bold ${Math.round(DW / 55)}px system-ui`;
+  if (S.tags) for (const t of lastTags) {
+    octx.strokeStyle = t.ok ? '#3f6' : '#f55'; octx.beginPath();
+    t.corners.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
+    const c = t.corners.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
+    octx.fillStyle = t.ok ? '#3f6' : '#f55';
+    octx.fillText(t.id + (t.face >= 0 ? ' ' + ['+X', '+Y', '-X', '-Y', 'top'][t.face] : ''), c[0] - 10, c[1] + 5);
+  }
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    const hidden = !tr.seenNow, sel = id === selected;
+    if (!(S.tags || hidden || sel)) continue;
+    octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.55)' : 'rgba(120,230,255,0.8)';
+    octx.setLineDash(hidden ? [6, 5] : []); octx.lineWidth = sel ? lw * 2 : lw;
+    octx.beginPath();
+    for (const [a, b] of cubeEdges(tr)) { const pa = proj(a), pb = proj(b); if (pa && pb) { octx.moveTo(...pa); octx.lineTo(...pb); } }
+    octx.stroke(); octx.setLineDash([]);
+    const top = proj(add(tr.c, mul(U, HALF * 1.1)));
+    if (top && (S.tags || sel)) { octx.fillStyle = octx.strokeStyle; octx.fillText(`#${id}`, top[0] - 12, top[1] - 6); }
+    if (sel) {   // arrow: the laser's direction, or the mirror's reflecting side
+      const cfg = cubeCfg(id), base = add(tr.c, mul(U, HALF + S.beamH / 1000));
+      const D = cfg.role === 'laser' ? rotAbout(tr.X, U, cfg.turn * Math.PI / 2)
+        : cfg.role === 'mirror' ? cross(U, rotAbout(tr.X, U, Math.PI / 4 + cfg.turn * Math.PI / 2)) : null;
+      if (D) {
+        const a = proj(base), b = proj(add(base, mul(D, 0.05)));
+        if (a && b) { octx.strokeStyle = '#ffd24a'; octx.lineWidth = lw * 2.5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
+          octx.fillStyle = '#ffd24a'; octx.beginPath(); octx.arc(b[0], b[1], lw * 4, 0, 7); octx.fill(); }
+      }
+    }
+  }
+  octx.lineWidth = lw;
+}
+
+// ---------- tapping a cube: its role and how its tile is turned ----------
+let lastDims = [1, 1];
+ov.style.pointerEvents = 'auto';
+ov.addEventListener('click', e => {
+  const [DW, DH] = lastDims, r = ov.getBoundingClientRect();
+  const s = Math.min(r.width / DW, r.height / DH), ox = r.left + (r.width - DW * s) / 2, oy = r.top + (r.height - DH * s) / 2;
+  const x = (e.clientX - ox) / s, y = (e.clientY - oy) / s, proj = projector(DW, DH);
+  let best = null, bd = DW * 0.08;
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    for (const k of [0, 1]) { const p = proj(add(tr.c, mul(U, HALF * k))); if (p) { const d = Math.hypot(p[0] - x, p[1] - y); if (d < bd) { bd = d; best = id; } } }
+  }
+  if (best === null) { hideCfg(); return; }
+  selected = best; showCfg();
+});
+function showCfg() {
+  const cfg = cubeCfg(selected);
+  $('ccTitle').textContent = `Cube #${selected}`;
+  for (const b of $('ccRole').children) b.classList.toggle('on', b.dataset.r === cfg.role);
+  $('ccSide').checked = !!cfg.oneSide;
+  $('ccSideL').style.display = cfg.role === 'mirror' ? '' : 'none';
+  $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
+  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the laser points.'
+    : cfg.role === 'mirror' ? (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
+  $('cubeCfg').style.display = 'flex';
+}
+function hideCfg() { selected = null; $('cubeCfg').style.display = 'none'; }
+function setCfg(ch) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('laserMirrors.cubes', CFG); showCfg(); }
+for (const b of $('ccRole').children) b.onclick = () => setCfg({role: b.dataset.r});
+$('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
+$('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
+$('ccClose').onclick = hideCfg;
+
+// ---------- main loop ----------
+let lastT = performance.now(), fps = 0, lastStamp = null, lastSource = null;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!api || !gl || !source) return;
+  const [sw, sh] = srcSize(); if (!sw || !sh) return;
+  const ds = Math.min(1, 1920 / sw), DW = Math.round(sw * ds), DH = Math.round(sh * ds);
+  const pw = Math.min(+S.procw, sw), ph = Math.round(sh * pw / sw);
+  if (procCanvas.width !== pw || procCanvas.height !== ph) { procCanvas.width = pw; procCanvas.height = ph; }
+  lastDims = [DW, DH];
+  // A new picture? Video: its time moved on. Photo: once, then 4x a second (settings may change).
+  const stamp = source === video ? video.currentTime : Math.floor(now / 250);
+  const fresh = stamp !== lastStamp || source !== lastSource || glc.width !== DW;
+  if (fresh) { detectAndTrack(now, pw, ph, DW / pw); lastStamp = stamp; }
+  const beams = traceBeams();
+  render(now, DW, DH, beams, fresh || source !== lastSource);
+  lastSource = source;
+  drawOverlay(DW, DH, now);
+  fps = fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
+  const list = [...tracks].filter(([, t]) => t.confirmed)
+    .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
+  $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length}` +
+    (upSamples ? '' : ' | looking for upright cubes...');
+}
+requestAnimationFrame(frame);

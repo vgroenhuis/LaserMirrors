@@ -1,0 +1,32 @@
+# Laser Mirrors AR
+
+Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The camera finds the cubes, traces the real laser's path over the mirrors and draws it as a wide, glowing purple beam (inspired by the EUV light path in Veritasium's video on ASML's lithography machine).
+
+**Live page:** https://vgroenhuis.github.io/LaserMirrors/ (needs HTTPS for the camera; works on phones and laptops).
+
+## Hardware
+
+- **Cubes:** 40 mm [AprilTag cubes](https://closer.ram.eemcs.utwente.nl/cad-generators/apriltag-cube.html), tag16h5, the same id on all faces, **side tags turned** (a quarter turn more on each side face, so one tag tells which face it is and so the cube's heading).
+- **Cube #0:** the [laser holder](https://closer.ram.eemcs.utwente.nl/cad-generators/game-tiles.html) tile (beam 20 mm above the tile top, along the tile's +X).
+- **Cubes #1 and up:** the mirror holder tile with a 40 mm acrylic mirror disc on the tile's diagonal.
+
+## Use
+
+1. Tap *Start camera* (or *Open video/photo* to try it on a recording).
+2. Tap a cube to set its role (laser, mirror, ignore) and turn its tile in 90° steps until the yellow arrow matches the real laser's direction. For a mirror that reflects on one side only, tick *reflects on one side only* and turn the tile twice to swap sides. These settings are saved in the browser.
+3. Adjust *Camera FOV* until the outlines (*show tags & cubes*) sit on the real cubes; *Beam height* is the beam's height above the cube top (20 mm + the tile and its connector).
+
+A cube whose tags are hidden (by a hand, by another cube) stays where it was last seen for *Keep hidden cubes* seconds, drawn dashed, and keeps reflecting the beam. *Mirror snap* lets a beam that just misses a disc still hit it, which keeps the picture steady despite small pose errors. *Reset* forgets all cubes.
+
+## How it works
+
+- Tag detection: AprilTag 3 compiled to WebAssembly (`apriltag_wasm.js/.wasm`, from [AprilTagDetector](https://github.com/vgroenhuis/AprilTagDetector); licence in `LICENSE-apriltag-js-standalone`).
+- The table's normal is learnt from the upright side tags. A side tag's turn shows which face it is on, giving the cube's centre and +X axis; several tags of one cube are averaged, and poses are smoothed over frames.
+- The beam is traced in the table plane: reflections off the mirror discs, blocked by laser housings. It is drawn with WebGL as additive glowing ribbons plus flares at the bounces. The cubes, tiles, mirror discs and laser housings are drawn into the depth buffer, so beams pass behind real objects correctly.
+
+## Run locally
+
+```
+python -m http.server 8000
+```
+then open http://localhost:8000 (or `http://localhost:8000/?src=photo.jpg` to test on an image next to the page).
