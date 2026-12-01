@@ -7,8 +7,8 @@ Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The ca
 ## Hardware
 
 - **Cubes:** 40 mm [AprilTag cubes](https://closer.ram.eemcs.utwente.nl/cad-generators/apriltag-cube.html), tag16h5, the same id on all faces, **side tags turned** (a quarter turn more on each side face, so one tag tells which face it is and so the cube's heading).
-- **Cube #0:** the [laser holder](https://closer.ram.eemcs.utwente.nl/cad-generators/game-tiles.html) tile (beam 20 mm above the tile top, along the tile's +X).
-- **Cubes #1 and up:** the mirror holder tile with a 40 mm acrylic mirror disc on the tile's diagonal.
+- **Cube #0:** the [laser holder](https://closer.ram.eemcs.utwente.nl/cad-generators/game-tiles.html) tile (beam 20 mm above the tile top); by default it points along the cube's +X (the face with the red dot).
+- **Cubes #1 and up:** the mirror holder tile with a 40 mm acrylic mirror disc on the diagonal; by default its mirror side faces (+X +Y) and the back does not reflect.
 
 ## Use
 

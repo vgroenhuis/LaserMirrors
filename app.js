@@ -10,7 +10,8 @@
 // Geometry (CAD generators, closer.ram.eemcs.utwente.nl): cube 40 mm with a 30 mm black tag
 // square on each face. The laser holder's beam leaves the front face of its housing (19.5 mm from
 // the tile's centre) along the tile's +X, 20 mm above the tile top; a mirror holder keeps a 40 mm
-// disc upright along the tile's diagonal with its centre 20 mm above the tile top.
+// disc upright along the tile's diagonal with its centre 20 mm above the tile top. Defaults: the
+// laser points along the cube's +X, a mirror reflects on its side facing (+X +Y)/sqrt(2).
 
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
@@ -22,7 +23,7 @@ const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStora
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
 const CFG = load('laserMirrors.cubes', {});   // id -> {role: 'laser'|'mirror'|'none', turn: 0..3, oneSide}
-const cubeCfg = id => CFG[id] || {role: id === 0 ? 'laser' : 'mirror', turn: 0, oneSide: false};
+const cubeCfg = id => CFG[id] || {role: id === 0 ? 'laser' : 'mirror', turn: 0, oneSide: id !== 0};
 
 for (const k of Object.keys(DEFAULTS)) {
   const el = $(k); if (!el) continue;
@@ -245,7 +246,7 @@ function traceBeams() {
     const X2 = to2(tr.X), a0 = Math.atan2(X2[1], X2[0]);
     const el = {id, p: to2(tr.c), z: dot(tr.c, U) + beamUp, cfg};
     if (cfg.role === 'mirror') {
-      const a = a0 + Math.PI / 4 + cfg.turn * Math.PI / 2;
+      const a = a0 - Math.PI / 4 + cfg.turn * Math.PI / 2;
       el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
       mirrors.push(el);
     } else if (cfg.role === 'laser') {
@@ -396,7 +397,7 @@ function occluders() {
       const D = rotAbout(X, Z, cfg.turn * Math.PI / 2);
       box(add(top, mul(Z, 0.019)), D, cross(Z, D), Z, 0.019, 0.0115, 0.0145);   // the housing
     } else {
-      const T = rotAbout(X, Z, Math.PI / 4 + cfg.turn * Math.PI / 2), N = cross(Z, T);
+      const T = rotAbout(X, Z, -Math.PI / 4 + cfg.turn * Math.PI / 2), N = cross(Z, T);
       box(add(top, mul(Z, 0.008)), T, N, Z, 0.018, 0.004, 0.0035);               // the cradle
       const m = add(tr.c, mul(Z, beamUp)), n = 24, r = R_MIRROR - 0.0005, h = 0.0012;   // the disc
       for (let i = 0; i < n; i++) {
@@ -497,7 +498,7 @@ function drawOverlay(DW, DH, now) {
     if (sel) {   // arrow: the laser's direction, or the mirror's reflecting side
       const cfg = cubeCfg(id), base = add(tr.c, mul(U, HALF + S.beamH / 1000));
       const D = cfg.role === 'laser' ? rotAbout(tr.X, U, cfg.turn * Math.PI / 2)
-        : cfg.role === 'mirror' ? cross(U, rotAbout(tr.X, U, Math.PI / 4 + cfg.turn * Math.PI / 2)) : null;
+        : cfg.role === 'mirror' ? cross(U, rotAbout(tr.X, U, -Math.PI / 4 + cfg.turn * Math.PI / 2)) : null;
       if (D) {
         const a = proj(base), b = proj(add(base, mul(D, 0.05)));
         if (a && b) { octx.strokeStyle = '#ffd24a'; octx.lineWidth = lw * 2.5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
