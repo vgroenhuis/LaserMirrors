@@ -134,6 +134,24 @@ $('fs').onchange = () => {
 ['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, syncFs));
 $('reset').onclick = resetTracking;
 
+// ---------- screenshot: the video with beams and overlay, as shown, downloaded as a JPEG ----------
+// Taken right after drawing in the same frame (the WebGL picture is gone once it is on screen).
+let wantShot = false;
+$('shot').onclick = () => { if (source) wantShot = true; };
+function saveShot(DW, DH) {
+  const c = document.createElement('canvas'); c.width = DW; c.height = DH;
+  const x = c.getContext('2d'); x.drawImage(glc, 0, 0); x.drawImage(ov, 0, 0);
+  const p = n => String(n).padStart(2, '0'), d = new Date();
+  const name = `laser-mirrors-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`;
+  c.toBlob(b => {
+    if (!b) return;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    $('shot').textContent = 'Saved!'; setTimeout(() => $('shot').innerHTML = '&#128247; Save picture', 1200);
+  }, 'image/jpeg', 0.92);
+}
+
 // ---------- tracking ----------
 const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
 let U = UP0.slice(), upSamples = 0;
@@ -560,7 +578,8 @@ function frame(now) {
   render(now, DW, DH, beams, fresh || source !== lastSource);
   lastSource = source;
   drawOverlay(DW, DH, now);
-  fps = fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
+  if (wantShot) { wantShot = false; saveShot(DW, DH); }
+  fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
   const list = [...tracks].filter(([, t]) => t.confirmed)
     .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
   $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length}` +
