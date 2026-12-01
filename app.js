@@ -226,6 +226,7 @@ function detectAndTrack(now, pw, ph, sx) {
     }
     lastTags.push({id: d.id, corners: c.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
   }
+  if (calib) calibCollect(dets.filter(d => d.id <= 29 && d.margin >= S.margin), pw, ph, now);
 
   for (const tr of tracks.values()) tr.seenNow = false;
   for (const [id, list] of obs) {
@@ -249,6 +250,98 @@ function detectAndTrack(now, pw, ph, sx) {
   }
   for (const tr of tracks.values()) tr.X = horiz(tr.X, U);
 }
+
+// ---------- field-of-view calibration ----------
+// With the wrong focal length the outlines still fit the picture, but depth is stretched relative
+// to width, which turns directions on the table (a mirror's diagonal, the laser's heading). Two side
+// tags of one cube must be 90 degrees apart and point back to the same cube centre; that holds only
+// for the true focal length. Pairs of such tags are collected (their corners), then the FOV that
+// fits them best is searched, solving each tag's pose from its corners for every candidate.
+let calib = null;   // {pairs: [{a, b (corner lists), cx, cy, w}], last, until}
+const CALIB_PAIRS = 40;
+function calibCollect(dets, pw, ph, now) {
+  if (now - calib.last < 150) return;
+  const byId = {};
+  for (const d of dets) (byId[d.id] = byId[d.id] || []).push(d);
+  for (const id in byId) {
+    const l = byId[id]; if (l.length < 2) continue;
+    // the two largest tags of this cube, each at least 20 px across
+    const size = d => Math.hypot(d.corners[0].x - d.corners[2].x, d.corners[0].y - d.corners[2].y);
+    l.sort((a, b) => size(b) - size(a));
+    if (size(l[1]) < 20) continue;
+    calib.pairs.push({a: l[0].corners.map(p => [p.x, p.y]), b: l[1].corners.map(p => [p.x, p.y]), cx: pw / 2, cy: ph / 2, w: pw});
+    calib.last = now;
+  }
+  calibStatus();
+  if (calib.pairs.length >= CALIB_PAIRS) calibFinish();
+}
+// Pose of a square tag (side TAG) from its 4 corners (cyclic order) for focal length f:
+// homography from the tag's corners (+-1, +-1) to the centred image, then K^-1 H = [r1 r2 t].
+function tagPose(cs, f, cx, cy) {
+  const src = [[-1, 1], [1, 1], [1, -1], [-1, -1]], A = [], bb = [];
+  cs.forEach(([x, y], i) => {
+    const [u, v] = src[i], X = x - cx, Y = y - cy;
+    A.push([u, v, 1, 0, 0, 0, -u * X, -v * X]); bb.push(X);
+    A.push([0, 0, 0, u, v, 1, -u * Y, -v * Y]); bb.push(Y);
+  });
+  const h = solve(A, bb); if (!h) return null;
+  const H = [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1]];
+  const col = j => [H[0][j] / f, H[1][j] / f, H[2][j]];
+  const h1 = col(0), h2 = col(1), h3 = col(2), lam = Math.sqrt(len(h1) * len(h2));
+  let t = mul(h3, TAG / 2 / lam);
+  if (t[2] < 0) t = mul(t, -1);
+  let n = norm(cross(h1, h2));
+  if (dot(n, t) > 0) n = mul(n, -1);   // outward: towards the camera
+  return {t, n};
+}
+function solve(A, b) {   // Gaussian elimination with partial pivoting
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const k = M[r][c] / M[c][c]; for (let j = c; j <= n; j++) M[r][j] -= k * M[c][j]; }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+// Mean misfit of the pairs at a FOV: |angle between the faces - 90| in degrees + centre gap in mm.
+function calibError(pairs, fov) {
+  let e = 0;
+  for (const p of pairs) {
+    const f = (p.w / 2) / Math.tan(fov * Math.PI / 360);
+    const A = tagPose(p.a, f, p.cx, p.cy), B = tagPose(p.b, f, p.cx, p.cy);
+    if (!A || !B) { e += 90; continue; }
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(A.n, B.n)))) * 180 / Math.PI;
+    const gap = len(sub(sub(A.t, mul(A.n, HALF)), sub(B.t, mul(B.n, HALF)))) * 1000;
+    e += Math.min(Math.abs(ang - 90) + gap, 60);   // capped, so a bad pair cannot dominate
+  }
+  return e / pairs.length;
+}
+function calibFit(pairs) {
+  let best = 65, be = Infinity;
+  for (let fov = 30; fov <= 120; fov += 0.5) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
+  for (let fov = best - 0.5; fov <= best + 0.5; fov += 0.05) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
+  return {fov: best, err: be, at65: calibError(pairs, 65)};
+}
+function calibStatus(msg) {
+  $('calibMsg').textContent = msg || (calib ? `Show a cube with two side faces visible (a corner towards the camera), in different places: ${calib.pairs.length}/${CALIB_PAIRS}` : '');
+}
+function calibFinish() {
+  const pairs = calib.pairs; calib = null;
+  api.opts(2.0, 0.0, 1, 1, 0, 1, 0);
+  $('calib').textContent = 'Calibrate FOV';
+  if (pairs.length < 5) { calibStatus('Too few views of two faces of a cube; nothing changed.'); return; }
+  const r = calibFit(pairs);
+  S.fov = Math.round(r.fov * 10) / 10; $('fov').value = S.fov; document.querySelector('[data-for="fov"]').textContent = S.fov;
+  save('laserMirrors.settings', S); resetTracking();
+  calibStatus(`FOV set to ${S.fov}° (fit error ${r.err.toFixed(1)}, was ${r.at65.toFixed(1)} at 65°)`);
+  setTimeout(() => { if (!calib) calibStatus(''); }, 8000);
+}
+$('calib').onclick = () => {
+  if (calib) { calibFinish(); return; }
+  calib = {pairs: [], last: 0}; $('calib').textContent = 'Finish calibration'; calibStatus();
+  api.opts(1.0, 0.0, 1, 1, 0, 1, 0);   // full-resolution quads: finds the slanted second face more often (slower)
+};
 
 // ---------- laser path ----------
 // Traced in the table plane (basis E1, E2 with U up), each element at its own height.
