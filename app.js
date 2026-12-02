@@ -16,6 +16,9 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
+const VERSION = 'v11 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+document.getElementById('ver').textContent = VERSION;
+
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
   margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, rejected: false, camres: '1280x720', procw: '960'};
@@ -63,7 +66,7 @@ AprilTagWasm().then(M => {
   api.init();
   api.opts(2.0, 0.0, 1, 1, 0, 1, 0);   // decimate, sigma, threads, refine edges, max detections, pose, solutions
   for (let i = 0; i < 30; i++) api.size(i, TAG);
-  $('hud').textContent = 'Detector ready';
+  $('hud').textContent = 'Detector ready | ' + VERSION;
   if (pendingSource) { useSource(pendingSource); pendingSource = null; }
 });
 function readDetections() {
@@ -233,7 +236,7 @@ function cubeFromTag(d, prevX, cam) {
 }
 
 // The table plane in camera coordinates: dot(U, p) = tableH for points on it. It is found anew
-// in every frame (smoothed lightly), since a hand-held camera moves and tilts all the time.
+// in every frame from that frame's tags only, since a hand-held camera moves and tilts all the time.
 // U: first the detected tags' up axes; with two or more cubes in view, corrected from the cubes
 // themselves: their centres all lie at one height, so U is square to the line between any two.
 // (A tag's up axis tilts with its pose error, several degrees for a tag seen face-on from a low
@@ -263,7 +266,7 @@ function refineTable(seen) {
     if (dot(Un, Uf) < 0) Un = mul(Un, -1);
     if (dot(Un, Uf) > Math.cos(25 * Math.PI / 180)) Uf = Un;   // far off the tags: a bad detection
   }
-  U = uSeen ? norm(lerp3(U, Uf, 0.5)) : Uf; uSeen = true;
+  U = Uf; uSeen = true;
   let sw = 0, sh = 0;
   for (const [, c] of seen) { const w = heightSigma(c) ** -2; sw += w; sh += w * (dot(c, U) - HALF); }
   tableH = sh / sw;
@@ -321,25 +324,47 @@ function detectAndTrack(now, pw, ph, sx) {
   }
   refineTable(seen);
 
-  for (const tr of tracks.values()) tr.seenNow = false;
+  // A cube in view is placed from this frame's tags alone: a hand-held camera moves all the time,
+  // so earlier frames say little about where the cube is now (in camera coordinates). Only tiny
+  // changes (pose jitter of a still camera) are smoothed.
+  const moves = [];   // how the cubes seen in both frames moved: [weight, old frame, new frame]
+  const basis = (c, X, Up) => ({c, X, Y: cross(Up, X), U: Up});
+  for (const tr of tracks.values()) { tr.wasSeen = tr.seenNow; tr.seenNow = false; }
   for (const [id, c0, X0] of seen) {
     const c = onTable(c0), X = horiz(X0, U);
     let tr = tracks.get(id);
-    if (!tr) { tr = {c, X, n: 0, confirmed: false}; tracks.set(id, tr); }
-    const jump = len(sub(c, tr.c)) > 0.03 || dot(X, tr.X) < Math.cos(15 * Math.PI / 180);
-    if (jump) { tr.c = c; tr.X = X; }
-    else { tr.c = lerp3(tr.c, c, 0.35); tr.X = horiz(lerp3(tr.X, X, 0.3), U); }
+    if (!tr) { tr = {c, X, U, n: 0, confirmed: false}; tracks.set(id, tr); }
+    const old = basis(tr.c, tr.X, tr.U || U);
+    const tiny = len(sub(c, tr.c)) < 0.003 && dot(X, tr.X) > Math.cos(2 * Math.PI / 180);
+    if (tiny) { tr.c = lerp3(tr.c, c, 0.4); tr.X = horiz(lerp3(tr.X, X, 0.4), U); }
+    else { tr.c = c; tr.X = X; }
+    tr.U = U;
+    if (tr.wasSeen && tr.confirmed) moves.push([heightSigma(c) ** -2, old, basis(tr.c, tr.X, U)]);
     tr.n++; tr.lastSeen = now; tr.seenNow = true;
     if (tr.n >= S.confirm) tr.confirmed = true;
   }
+  // Hidden cubes are kept relative to the cubes in view: each visible cube's motion since the last
+  // frame (as the camera sees it) is applied to the hidden ones, weighted by how well it is known.
+  // With no cube in view the camera's motion is unknown, and they stay where they were.
+  const carry = (m, p, isDir) => {
+    const [, o, n] = m, v = isDir ? p : sub(p, o.c);
+    const l = [dot(v, o.X), dot(v, o.Y), dot(v, o.U)];
+    const r = add(add(mul(n.X, l[0]), mul(n.Y, l[1])), mul(n.U, l[2]));
+    return isDir ? r : add(n.c, r);
+  };
   for (const [id, tr] of tracks) {
     if (tr.seenNow) continue;
     tr.n = 0;
     if (!tr.confirmed || now - tr.lastSeen > S.hold * 1000) { tracks.delete(id); continue; }
+    if (moves.length) {
+      let W = 0, c = [0, 0, 0], X = [0, 0, 0];
+      for (const m of moves) { W += m[0]; c = add(c, mul(carry(m, tr.c), m[0])); X = add(X, mul(carry(m, tr.X, true), m[0])); }
+      tr.c = mul(c, 1 / W); tr.X = horiz(X, U); tr.U = U;
+    }
     // a hidden cube where another cube is now seen cannot still be there
     for (const [id2, t2] of tracks) if (id2 !== id && t2.seenNow && len(sub(t2.c, tr.c)) < 0.035) { tracks.delete(id); break; }
   }
-  for (const tr of tracks.values()) { tr.X = horiz(tr.X, U); tr.c = onTable(tr.c); }
+  for (const tr of tracks.values()) if (!tr.seenNow) { tr.X = horiz(tr.X, U); tr.c = onTable(tr.c); }
 }
 
 // ---------- field-of-view calibration ----------
@@ -767,7 +792,7 @@ function frame(now) {
   fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
   const list = [...tracks].filter(([, t]) => t.confirmed)
     .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
-  $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length}` +
+  $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length} | ${VERSION}` +
     (uSeen ? '' : ' | looking for upright cubes...');
 }
 requestAnimationFrame(frame);
