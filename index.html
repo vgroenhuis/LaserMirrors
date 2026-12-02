@@ -32,6 +32,7 @@
   #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
   #cubeCfg .seg{display:flex;gap:4px}
   #cubeCfg .seg button.on{background:#8a4cff;color:#fff;border-color:#8a4cff}
+  #rec.on{background:#c0203a;color:#fff;border-color:#c0203a}
   #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
   #flash.on{animation:flash .35s ease-out}
   @keyframes flash{from{opacity:.6}to{opacity:0}}
@@ -58,6 +59,7 @@
   <button id="panelBtn">Settings &#9662;</button>
   <label id="fsLabel"><input id="fs" type="checkbox"> fullscreen</label>
   <button id="shot" title="Download a picture of the current scene">&#128247; Save picture</button>
+  <button id="rec" title="Record a clip of up to 5 seconds (video, beam and overlay) and download it">&#9210; Record clip</button>
   <button id="reset" title="Forget all cubes and the table orientation">Reset</button>
   <button id="calib" title="Find the camera's field of view from cubes showing two side faces">Calibrate FOV</button>
   <span id="calibMsg" class="hint" style="max-width:none"></span>
@@ -101,6 +103,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=17"></script>
+<script src="app.js?v=18"></script>
 </body>
 </html>

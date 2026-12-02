@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v17 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v18 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -64,7 +64,7 @@ AprilTagWasm().then(M => {
     size: M.cwrap('atagjs_set_tag_size', null, ['number', 'number']),
     detect: M.cwrap('atagjs_detect', 'number', [])};
   api.init();
-  api.opts(2.0, 0.0, 1, 1, 0, 1, 0);   // decimate, sigma, threads, refine edges, max detections, pose, solutions
+  api.opts(1.5, 0.0, 1, 1, 0, 1, 0);   // decimate, sigma, threads, refine edges, max detections, pose, solutions (decimate 1.5: a small tag's thin white border survives; at 2 it lost tags or pulled a corner off)
   for (let i = 0; i < 30; i++) api.size(i, TAG);
   $('hud').textContent = 'Detector ready | ' + VERSION;
   if (pendingSource) { useSource(pendingSource); pendingSource = null; }
@@ -192,6 +192,64 @@ function saveShot(DW, DH) {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     shotState('&#10003; Saved', 1200);
   }, 'image/jpeg', 0.92);
+}
+
+// ---------- video clip: the composed picture (video, beams, overlay) recorded for a few seconds ----------
+// Every frame the WebGL picture and the overlay are drawn onto one canvas (right after drawing, as
+// for a picture), whose stream is recorded. Stops by itself after CLIP_S seconds, then downloads.
+const CLIP_S = 5;
+let rec = null;   // {canvas, ctx, mr, chunks, t0, timer}
+const REC_LABEL = '&#9210; Record clip';
+function clipType() {
+  for (const t of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+function startClip() {
+  if (!source || rec) return;
+  const type = clipType();
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { $('rec').innerHTML = 'Not supported'; setTimeout(() => $('rec').innerHTML = REC_LABEL, 2000); return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = glc.width & ~1; canvas.height = glc.height & ~1;   // even sizes for the video encoder
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(glc, 0, 0); ctx.drawImage(ov, 0, 0);
+  const pixels = canvas.width * canvas.height;
+  const mr = new MediaRecorder(canvas.captureStream(30), {mimeType: type || undefined, videoBitsPerSecond: Math.min(6e6, Math.max(2e6, pixels * 4))});
+  rec = {canvas, ctx, mr, chunks: [], t0: performance.now()};
+  mr.ondataavailable = e => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+  mr.onstop = () => {
+    const blob = new Blob(rec.chunks, {type: mr.mimeType || type || 'video/webm'});
+    const ext = /mp4/.test(blob.type) ? 'mp4' : 'webm';
+    const p = n => String(n).padStart(2, '0'), d = new Date();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `laser-mirrors-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+    clearInterval(rec.timer); rec = null;
+    $('rec').classList.remove('on'); $('rec').innerHTML = '&#10003; Saved';
+    setTimeout(() => { if (!rec) $('rec').innerHTML = REC_LABEL; }, 1500);
+  };
+  mr.start(500);
+  $('rec').classList.add('on');
+  const tick = () => {
+    if (!rec) return;
+    const left = Math.max(0, CLIP_S - (performance.now() - rec.t0) / 1000);
+    $('rec').innerHTML = `&#9209; Stop (${left.toFixed(0)} s)`;
+    if (left <= 0) stopClip();
+  };
+  rec.timer = setInterval(tick, 200); tick();
+}
+function stopClip() {
+  if (!rec || rec.mr.state === 'inactive') return;
+  clearInterval(rec.timer);
+  $('rec').innerHTML = '&#8987; Saving...';
+  rec.mr.stop();
+}
+$('rec').onclick = () => rec ? stopClip() : startClip();
+function recordFrame() {   // right after drawing, every frame
+  if (!rec || rec.mr.state !== 'recording') return;
+  rec.ctx.drawImage(glc, 0, 0, rec.canvas.width, rec.canvas.height);
+  rec.ctx.drawImage(ov, 0, 0, rec.canvas.width, rec.canvas.height);
 }
 
 // ---------- tracking ----------
@@ -642,7 +700,7 @@ function calibStatus(msg) {
 }
 function calibFinish() {
   const pairs = calib.pairs; calib = null;
-  api.opts(2.0, 0.0, 1, 1, 0, 1, 0);
+  api.opts(1.5, 0.0, 1, 1, 0, 1, 0);
   $('calib').textContent = 'Calibrate FOV';
   if (pairs.length < 5) { calibStatus('Too few views of two faces of a cube; nothing changed.'); return; }
   const r = calibFit(pairs);
@@ -1010,6 +1068,7 @@ function frame(now) {
   lastSource = source;
   drawOverlay(DW, DH, now);
   if (wantShot) { wantShot = false; saveShot(DW, DH); }
+  recordFrame();
   fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
   const list = [...tracks].filter(([, t]) => t.confirmed)
     .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
