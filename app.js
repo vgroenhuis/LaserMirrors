@@ -16,12 +16,12 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v12 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v13 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, topTags: false, tags: false, rejected: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
@@ -204,10 +204,7 @@ function edgeHeading(d, r0, cam) {
 
 function cubeFromTag(d, prevX, cam) {
   const xt = d.pose.R[0], yt = d.pose.R[1], zt = d.pose.R[2], t = d.pose.t;
-  const out = norm(mul(zt, -1));                       // the face's outward normal
-  if (S.topTags && dot(out, U) > 0.6) {               // top face: tag's top edge to +Y, so x_t is +X
-    return {face: 4, c: sub(t, mul(U, HALF)), X: horiz(xt, U), Z: out, w: 0.4};
-  }
+  // Only side faces: every cube carries a laser or mirror tile on top, which covers its top tag.
   // Side face k (+X, +Y, -X, -Y counterclockwise from above), tag turned k quarter turns
   // counterclockwise as seen from outside (when turned): the cube's +Z in tag axes is
   // sin(th) x_t - cos(th) y_t, the face's horizontal "right" is cos(th) x_t + sin(th) y_t.
@@ -730,7 +727,7 @@ function drawOverlay(DW, DH, now) {
     t.corners.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
     const c = t.corners.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
     octx.fillStyle = t.ok ? 'rgba(50,255,100,0.6)' : 'rgba(255,85,85,0.6)';
-    octx.fillText(t.id + (t.face >= 0 ? ' ' + ['+X', '+Y', '-X', '-Y', 'top'][t.face] : ''), c[0] - 10, c[1] + 5);
+    octx.fillText(t.id + (t.face >= 0 ? ' ' + ['+X', '+Y', '-X', '-Y'][t.face] : ''), c[0] - 10, c[1] + 5);
   }
   for (const [id, tr] of tracks) {
     if (!tr.confirmed) continue;
