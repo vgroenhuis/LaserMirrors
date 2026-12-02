@@ -32,12 +32,16 @@
   #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
   #cubeCfg .seg{display:flex;gap:4px}
   #cubeCfg .seg button.on{background:#8a4cff;color:#fff;border-color:#8a4cff}
+  #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+  #flash.on{animation:flash .35s ease-out}
+  @keyframes flash{from{opacity:.6}to{opacity:0}}
   .hint{color:#bbb;font-size:12px;max-width:240px}
 </style>
 </head>
 <body>
 <div id="stage"><canvas id="gl"></canvas><canvas id="ov"></canvas></div>
 <video id="cam" playsinline muted loop style="display:none"></video>
+<div id="flash"></div>
 <div id="hud">Loading detector...</div>
 
 <div id="cubeCfg">

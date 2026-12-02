@@ -137,18 +137,27 @@ $('reset').onclick = resetTracking;
 // ---------- screenshot: the video with beams and overlay, as shown, downloaded as a JPEG ----------
 // Taken right after drawing in the same frame (the WebGL picture is gone once it is on screen).
 let wantShot = false;
-$('shot').onclick = () => { if (source) wantShot = true; };
+const SHOT_LABEL = '&#128247; Save picture';
+function shotState(text, ms) {
+  const b = $('shot'); b.disabled = !!text && !ms; b.innerHTML = text || SHOT_LABEL;
+  if (ms) setTimeout(() => { b.disabled = false; b.innerHTML = SHOT_LABEL; }, ms);
+}
+$('shot').onclick = () => {
+  if (!source || wantShot) return;
+  wantShot = true; shotState('&#8987; Preparing...');           // right away: encoding takes a moment
+  const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');   // shutter flash
+};
 function saveShot(DW, DH) {
   const c = document.createElement('canvas'); c.width = DW; c.height = DH;
   const x = c.getContext('2d'); x.drawImage(glc, 0, 0); x.drawImage(ov, 0, 0);
   const p = n => String(n).padStart(2, '0'), d = new Date();
   const name = `laser-mirrors-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`;
   c.toBlob(b => {
-    if (!b) return;
+    if (!b) { shotState('Failed', 1500); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    $('shot').textContent = 'Saved!'; setTimeout(() => $('shot').innerHTML = '&#128247; Save picture', 1200);
+    shotState('&#10003; Saved', 1200);
   }, 'image/jpeg', 0.92);
 }
 
