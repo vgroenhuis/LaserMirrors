@@ -16,12 +16,12 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v13 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v14 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, rejected: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: true, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
@@ -85,11 +85,40 @@ function useSource(el) {
   if (!api) { pendingSource = el; return; }
   source = el; $('start').style.display = 'none'; resetTracking();
 }
+// The field of view is kept per camera and resolution: a phone's lenses differ a lot (main about
+// 65 degrees, ultra-wide over 100), and the browser may pick either one.
+const FOVS = load('laserMirrors.fovs', {});
+let camKey = null;
+function setFov(v, persist) {
+  S.fov = Math.round(v * 10) / 10; $('fov').value = S.fov;
+  document.querySelector('[data-for="fov"]').textContent = S.fov; save('laserMirrors.settings', S);
+  if (persist && camKey) { FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS); }
+}
+$('fov').addEventListener('input', () => { if (camKey) { FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS); } });
+async function listCameras(current) {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const sel = $('camdev'); sel.innerHTML = '';
+    devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `camera ${i + 1}`; sel.appendChild(o); });
+    sel.value = current || '';
+  } catch (e) {}
+}
 async function startCamera() {
   try {
     if (stream) stream.getTracks().forEach(t => t.stop());
     const [w, h] = S.camres.split('x').map(Number);
-    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing, width: {ideal: w}, height: {ideal: h}}, audio: false});
+    const which = S.camdev ? {deviceId: {exact: S.camdev}} : {facingMode: facing};
+    try { stream = await navigator.mediaDevices.getUserMedia({video: {...which, width: {ideal: w}, height: {ideal: h}}, audio: false}); }
+    catch (e) {
+      if (!S.camdev) throw e;
+      S.camdev = ''; save('laserMirrors.settings', S);   // that camera is gone: the default one
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing, width: {ideal: w}, height: {ideal: h}}, audio: false});
+    }
+    const track = stream.getVideoTracks()[0], st = track.getSettings();
+    camKey = `${track.label || st.deviceId || 'camera'}@${st.width}x${st.height}`;
+    if (FOVS[camKey]) setFov(FOVS[camKey]);
+    autoFov.pairs = []; autoFov.newPairs = 0;
+    listCameras(st.deviceId);
     video.srcObject = stream; video.src = '';
     await video.play();
     useSource(video);
@@ -105,7 +134,8 @@ function openFile(f) {
   else { video.srcObject = null; video.src = url; video.play().then(() => useSource(video)).catch(e => $('err').textContent = e.message); }
 }
 $('go').onclick = startCamera;
-$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; startCamera(); };
+$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; S.camdev = ''; save('laserMirrors.settings', S); startCamera(); };
+$('camdev').onchange = () => { S.camdev = $('camdev').value; save('laserMirrors.settings', S); startCamera(); };
 $('goFile').onclick = $('openFile').onclick = () => $('file').click();
 $('file').onchange = e => openFile(e.target.files[0]);
 // ?src=<url of a photo or video> (testing)
@@ -331,7 +361,8 @@ function detectAndTrack(now, pw, ph, sx) {
     }
     lastTags.push({id: d.id, corners: c.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
   }
-  if (calib) calibCollect(dets.filter(d => d.id <= 29 && d.margin >= S.margin), pw, ph, now);
+  const goodDets = dets.filter(d => d.id <= 29 && d.margin >= S.margin);
+  if (calib) calibCollect(goodDets, pw, ph, now); else autoFovCollect(goodDets, pw, ph, now);
 
   const seen = [];   // [id, raw centre, X sum, weight, up-axis sum]
   for (const [id, list] of obs) {
@@ -392,8 +423,32 @@ function detectAndTrack(now, pw, ph, sx) {
 // fits them best is searched, solving each tag's pose from its corners for every candidate.
 let calib = null;   // {pairs: [{a, b (corner lists), cx, cy, w}], last, until}
 const CALIB_PAIRS = 40;
+// Automatic: the same pairs are gathered all the time (a cube showing two side faces is common), and
+// every 10 new ones the best FOV is fitted again; it is taken when it fits clearly better than
+// the current one, and kept for this camera.
+const autoFov = {pairs: [], last: 0, newPairs: 0};
+function autoFovCollect(dets, pw, ph, now) {
+  if (calib || !S.autoFov) return;
+  const n = autoFov.pairs.length;
+  collectPairs(autoFov, dets, pw, ph, now, 300);
+  autoFov.newPairs += autoFov.pairs.length - n;
+  if (autoFov.pairs.length > 60) autoFov.pairs.splice(0, autoFov.pairs.length - 60);
+  if (autoFov.newPairs < 10 || autoFov.pairs.length < 12) return;
+  autoFov.newPairs = 0;
+  const r = calibFit(autoFov.pairs), cur = calibError(autoFov.pairs, S.fov);
+  if (r.err < 0.75 * cur && Math.abs(r.fov - S.fov) >= 1) {
+    setFov(r.fov, true);
+    calibStatus(`Field of view adjusted to ${S.fov}° for this camera`);
+    setTimeout(() => { if (!calib) calibStatus(''); }, 6000);
+  }
+}
 function calibCollect(dets, pw, ph, now) {
-  if (now - calib.last < 150) return;
+  collectPairs(calib, dets, pw, ph, now, 150);
+  calibStatus();
+  if (calib.pairs.length >= CALIB_PAIRS) calibFinish();
+}
+function collectPairs(into, dets, pw, ph, now, gap) {
+  if (now - into.last < gap) return;
   const byId = {};
   for (const d of dets) (byId[d.id] = byId[d.id] || []).push(d);
   for (const id in byId) {
@@ -402,11 +457,9 @@ function calibCollect(dets, pw, ph, now) {
     const size = d => Math.hypot(d.corners[0].x - d.corners[2].x, d.corners[0].y - d.corners[2].y);
     l.sort((a, b) => size(b) - size(a));
     if (size(l[1]) < 20) continue;
-    calib.pairs.push({a: l[0].corners.map(p => [p.x, p.y]), b: l[1].corners.map(p => [p.x, p.y]), cx: pw / 2, cy: ph / 2, w: pw});
-    calib.last = now;
+    into.pairs.push({a: l[0].corners.map(p => [p.x, p.y]), b: l[1].corners.map(p => [p.x, p.y]), cx: pw / 2, cy: ph / 2, w: pw});
+    into.last = now;
   }
-  calibStatus();
-  if (calib.pairs.length >= CALIB_PAIRS) calibFinish();
 }
 // Pose of a square tag (side TAG) from its 4 corners (cyclic order) for focal length f:
 // homography from the tag's corners (+-1, +-1) to the centred image, then K^-1 H = [r1 r2 t].
@@ -452,7 +505,7 @@ function calibError(pairs, fov) {
 }
 function calibFit(pairs) {
   let best = 65, be = Infinity;
-  for (let fov = 30; fov <= 120; fov += 0.5) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
+  for (let fov = 30; fov <= 150; fov += 0.5) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
   for (let fov = best - 0.5; fov <= best + 0.5; fov += 0.05) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
   return {fov: best, err: be, at65: calibError(pairs, 65)};
 }
@@ -465,8 +518,7 @@ function calibFinish() {
   $('calib').textContent = 'Calibrate FOV';
   if (pairs.length < 5) { calibStatus('Too few views of two faces of a cube; nothing changed.'); return; }
   const r = calibFit(pairs);
-  S.fov = Math.round(r.fov * 10) / 10; $('fov').value = S.fov; document.querySelector('[data-for="fov"]').textContent = S.fov;
-  save('laserMirrors.settings', S); resetTracking();
+  setFov(r.fov, true); resetTracking();
   calibStatus(`FOV set to ${S.fov}° (fit error ${r.err.toFixed(1)}, was ${r.at65.toFixed(1)} at 65°)`);
   setTimeout(() => { if (!calib) calibStatus(''); }, 8000);
 }

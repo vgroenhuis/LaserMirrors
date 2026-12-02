@@ -64,6 +64,7 @@
  </div>
  <div id="panel">
   <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
+  <label title="Fit the field of view whenever a cube shows two side faces"><input id="autoFov" type="checkbox"> auto FOV</label>
   <label>Camera FOV <input id="fov" type="range" min="35" max="110" step="1"> <span data-for="fov"></span>&deg;</label>
   <label>Beam width <input id="beamD" type="range" min="2" max="30" step="1"> <span data-for="beamD"></span> mm</label>
   <label>Glow <input id="gain" type="range" min="0.2" max="2.5" step="0.05"> <span data-for="gain"></span></label>
@@ -81,6 +82,7 @@
   <label title="Also draw tag detections that were rejected (false positives, weak or tilted tags), in red"><input id="rejected" type="checkbox"> show rejected tags</label>
   <label>Camera <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
   <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
+  <label>Lens <select id="camdev"><option value="">default</option></select></label>
   <button id="flip">Switch camera</button>
   <button id="openFile">Open video/photo</button>
   <span class="hint">Tap a cube to set its role and how its tile is turned.</span>
@@ -98,6 +100,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
