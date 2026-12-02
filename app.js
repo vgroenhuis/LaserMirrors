@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v15 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v16 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -199,9 +199,10 @@ const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about
 let U = UP0.slice(), uSeen = false;
 // The table plane: dot(U, p) = tableH for points on it (camera at the origin). Found in every frame (see refineTable).
 let tableH = null;
+let layoutFrame = null;   // the last camera -> world fit of the layout (see detectAndTrack)
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); U = UP0.slice(); uSeen = false; tableH = null; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -372,47 +373,126 @@ function detectAndTrack(now, pw, ph, sx) {
   }
   refineTable(seen);
 
-  // A cube in view is placed from this frame's tags alone: a hand-held camera moves all the time,
-  // so earlier frames say little about where the cube is now (in camera coordinates). Only tiny
-  // changes (pose jitter of a still camera) are smoothed.
-  const moves = [];   // how the cubes seen in both frames moved: [weight, old frame, new frame]
-  const basis = (c, X, Up) => ({c, X, Y: cross(Up, X), U: Up});
-  for (const tr of tracks.values()) { tr.wasSeen = tr.seenNow; tr.seenNow = false; }
+  // The layout. A hand-held camera moves all the time, so a cube's place in camera coordinates says
+  // little from one frame to the next; but the cubes stand still on the table, so their places
+  // relative to each other do. Each cube's place (x, y) and heading are kept in a table-fixed frame
+  // ("world", 2D in the table plane). Every frame the camera's place in it is fitted from the
+  // cubes in view (their centres and headings, each counted by how well it is known), each cube's
+  // measurement is turned into world coordinates and averaged into its kept pose, and the cubes
+  // are drawn from the kept poses. Single tag poses jitter by millimetres and degrees, which turns
+  // a beam visibly; averaged over frames it holds still. A cube that has really been moved shows a
+  // large difference several frames in a row and is then placed afresh. Hidden cubes keep their
+  // world pose and so stay put relative to the cubes in view.
+  for (const tr of tracks.values()) { tr.seenNow = false; }
+  const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
+  const to2 = v => [dot(v, E1), dot(v, E2)];
+  const meas = [];   // [id, tr, 2D place, heading, height (along U), weight of place]
   for (const [id, c0, X0] of seen) {
     const c = onTable(c0), X = horiz(X0, U);
     let tr = tracks.get(id);
-    if (!tr) { tr = {c, X, U, n: 0, confirmed: false}; tracks.set(id, tr); }
-    const old = basis(tr.c, tr.X, tr.U || U);
-    const tiny = len(sub(c, tr.c)) < 0.003 && dot(X, tr.X) > Math.cos(2 * Math.PI / 180);
-    if (tiny) { tr.c = lerp3(tr.c, c, 0.4); tr.X = horiz(lerp3(tr.X, X, 0.4), U); }
-    else { tr.c = c; tr.X = X; }
-    tr.U = U;
-    if (tr.wasSeen && tr.confirmed) moves.push([heightSigma(c) ** -2, old, basis(tr.c, tr.X, U)]);
+    if (!tr) { tr = {c, X, n: 0, confirmed: false, mv: 0}; tracks.set(id, tr); }
+    const X2 = to2(X);
+    meas.push([id, tr, to2(c), Math.atan2(X2[1], X2[0]), dot(c, U), heightSigma(c) ** -2]);
     tr.n++; tr.lastSeen = now; tr.seenNow = true;
     if (tr.n >= S.confirm) tr.confirmed = true;
   }
-  // Hidden cubes are kept relative to the cubes in view: each visible cube's motion since the last
-  // frame (as the camera sees it) is applied to the hidden ones, weighted by how well it is known.
-  // With no cube in view the camera's motion is unknown, and they stay where they were.
-  const carry = (m, p, isDir) => {
-    const [, o, n] = m, v = isDir ? p : sub(p, o.c);
-    const l = [dot(v, o.X), dot(v, o.Y), dot(v, o.U)];
-    const r = add(add(mul(n.X, l[0]), mul(n.Y, l[1])), mul(n.U, l[2]));
-    return isDir ? r : add(n.c, r);
-  };
-  for (const [id, tr] of tracks) {
-    if (tr.seenNow) continue;
-    tr.n = 0;
-    if (!tr.confirmed || now - tr.lastSeen > S.hold * 1000) { tracks.delete(id); continue; }
-    if (moves.length) {
-      let W = 0, c = [0, 0, 0], X = [0, 0, 0];
-      for (const m of moves) { W += m[0]; c = add(c, mul(carry(m, tr.c), m[0])); X = add(X, mul(carry(m, tr.X, true), m[0])); }
-      tr.c = mul(c, 1 / W); tr.X = horiz(X, U); tr.U = U;
+  // Camera -> world for this frame: world = R(phi) p + T.
+  const fitFrame = list => {
+    if (!list.length) return null;
+    let W = 0, pm = [0, 0], Pm = [0, 0];
+    for (const m of list) { W += m[5]; pm = [pm[0] + m[5] * m[2][0], pm[1] + m[5] * m[2][1]]; Pm = [Pm[0] + m[5] * m[1].P[0], Pm[1] + m[5] * m[1].P[1]]; }
+    pm = [pm[0] / W, pm[1] / W]; Pm = [Pm[0] / W, Pm[1] / W];
+    let sc = 0, ss = 0;
+    const wh = 1 / 0.035 ** 2;   // a heading is known to about 2 degrees
+    for (const m of list) {
+      const q = [m[2][0] - pm[0], m[2][1] - pm[1]], Q = [m[1].P[0] - Pm[0], m[1].P[1] - Pm[1]];
+      sc += m[5] * (q[0] * Q[0] + q[1] * Q[1]); ss += m[5] * (q[0] * Q[1] - q[1] * Q[0]);   // centres (Procrustes)
+      const da = m[1].th - m[3]; sc += wh * Math.cos(da); ss += wh * Math.sin(da);         // headings
     }
-    // a hidden cube where another cube is now seen cannot still be there
-    for (const [id2, t2] of tracks) if (id2 !== id && t2.seenNow && len(sub(t2.c, tr.c)) < 0.035) { tracks.delete(id); break; }
+    const phi = Math.atan2(ss, sc), co = Math.cos(phi), si = Math.sin(phi);
+    return {phi, co, si, T: [Pm[0] - (co * pm[0] - si * pm[1]), Pm[1] - (si * pm[0] + co * pm[1])]};
+  };
+  const toW = (F, p) => [F.co * p[0] - F.si * p[1] + F.T[0], F.si * p[0] + F.co * p[1] + F.T[1]];
+  const fromW = (F, P) => { const d = [P[0] - F.T[0], P[1] - F.T[1]]; return [F.co * d[0] + F.si * d[1], -F.si * d[0] + F.co * d[1]]; };
+  const angDiff = a => Math.atan2(Math.sin(a), Math.cos(a));
+  const POS_TOL = 0.012, ANG_TOL = 6 * Math.PI / 180;
+  const off = (F, m) => {   // how far a measurement is from the cube's kept pose: [m, rad]
+    const P = toW(F, m[2]);
+    return [Math.hypot(P[0] - m[1].P[0], P[1] - m[1].P[1]), Math.abs(angDiff(m[3] + F.phi - m[1].th))];
+  };
+  let anchors = meas.filter(m => m[1].P && m[1].confirmed);
+  let F = fitFrame(anchors);
+  if (F && anchors.length > 1) {   // a cube that was moved must not drag the frame: fit again without the misfits
+    const fits = anchors.filter(m => { const [dp, da] = off(F, m); return dp < POS_TOL && da < ANG_TOL; });
+    if (fits.length && fits.length < anchors.length) { anchors = fits; F = fitFrame(fits); }
   }
-  for (const tr of tracks.values()) if (!tr.seenNow) { tr.X = horiz(tr.X, U); tr.c = onTable(tr.c); }
+  if (!F) F = layoutFrame || {phi: 0, co: 1, si: 0, T: [0, 0]};   // nothing to go by: as in the last frame
+  layoutFrame = F;
+  const ALPHA = 0.15;   // averaging of a still cube's pose (about 7 frames)
+  for (const m of meas) {
+    const tr = m[1], Pm = toW(F, m[2]), thm = m[3] + F.phi;
+    if (!tr.P) { tr.P = Pm; tr.th = thm; tr.mv = 0; }
+    else {
+      const [dp, da] = off(F, m);
+      if (dp > POS_TOL || da > ANG_TOL) {
+        if (++tr.mv >= 3) { tr.P = Pm; tr.th = thm; tr.mv = 0; }   // moved: start again from here
+      } else {
+        tr.mv = 0;
+        tr.P = [tr.P[0] + ALPHA * (Pm[0] - tr.P[0]), tr.P[1] + ALPHA * (Pm[1] - tr.P[1])];
+        tr.th += ALPHA * angDiff(thm - tr.th);
+      }
+    }
+    tr.h = m[4];
+  }
+  // Every cube, seen or hidden, is drawn from its kept world pose.
+  const hTable = tableH !== null && S.flat ? tableH + HALF : null;
+  const cam = {f, cx: pw / 2, cy: ph / 2, w: pw, h: ph};
+  const anyTags = meas.length > 0;
+  for (const [id, tr] of tracks) {
+    if (!tr.seenNow) {
+      tr.n = 0;
+      if (!tr.confirmed || now - tr.lastSeen > S.hold * 1000) { tracks.delete(id); continue; }
+    }
+    if (tr.P) {
+      const p = fromW(F, tr.P), a = tr.th - F.phi;
+      const h = tr.seenNow ? tr.h : hTable !== null ? hTable : dot(tr.c, U);
+      tr.c = add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, h));
+      tr.X = add(mul(E1, Math.cos(a)), mul(E2, Math.sin(a)));
+    } else { tr.X = horiz(tr.X, U); }
+    if (tr.seenNow) { tr.expectSince = null; continue; }
+    // a hidden cube where another cube is now seen cannot still be there
+    let gone = false;
+    for (const [id2, t2] of tracks) if (id2 !== id && t2.seenNow && len(sub(t2.c, tr.c)) < 0.035) { gone = true; break; }
+    // A hidden cube with a tag that should be in plain view (well inside the picture, facing the
+    // camera, large enough, not behind a cube in view) while other tags are read fine has been
+    // taken away. A short grace time covers a hand passing in front of it.
+    if (!gone && anyTags && tagShouldShow(tr, id, cam)) {
+      if (tr.expectSince == null) tr.expectSince = now;
+      else if (now - tr.expectSince > 700) gone = true;
+    } else tr.expectSince = null;
+    if (gone) tracks.delete(id);
+  }
+}
+// Would cube tr show a readable side tag in this frame? (Processed-picture pixels.)
+function tagShouldShow(tr, id, cam) {
+  const pr = P => [cam.f * P[0] / P[2] + cam.cx, cam.f * P[1] / P[2] + cam.cy];
+  for (let k = 0; k < 4; k++) {
+    const n = rotAbout(tr.X, U, k * Math.PI / 2), fc = add(tr.c, mul(n, HALF));
+    if (fc[2] < 0.05) continue;
+    if (dot(n, norm(fc)) > -0.55) continue;                     // seen at over about 57 degrees, or from behind
+    const px = cam.f * TAG / fc[2];                               // tag size in pixels
+    if (px < 22) continue;
+    const q = pr(fc), mg = px;                                    // the whole tag well inside the picture
+    if (q[0] < mg || q[0] > cam.w - mg || q[1] < mg || q[1] > cam.h - mg) continue;
+    let covered = false;                                          // a nearer cube in view in front of it
+    for (const [id2, t2] of tracks) {
+      if (id2 === id || !t2.seenNow || t2.c[2] > fc[2]) continue;
+      const q2 = pr(t2.c), r2 = cam.f * 0.035 / t2.c[2];
+      if (Math.hypot(q2[0] - q[0], q2[1] - q[1]) < r2 + px / 2) { covered = true; break; }
+    }
+    if (!covered) return true;
+  }
+  return false;
 }
 
 // ---------- field-of-view calibration ----------
