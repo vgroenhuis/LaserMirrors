@@ -16,11 +16,11 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v14 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v15 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
-const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
+const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
   margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: true, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -553,19 +553,43 @@ function traceBeams() {
   }
   const d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
   const segs = [], flares = [];
-  const snap = S.snap / 1000;
+  const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
   for (const L of lasers) {
     let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0;
     flares.push({P: to3(p, z), s: 0.6, a: 1});
     for (let bounce = 0; bounce < 30; bounce++) {
-      let best = null;
+      // Mirror snap: tag poses are a few mm / degrees off, so a beam that runs just past a disc is
+      // bent onto it ("magnetic" mirrors). The allowed miss is the sideways gap between the beam and
+      // the disc's edge: Mirror snap (mm) plus a part that grows with distance (snapA degrees of aim).
+      // A beam that really hits a disc, or misses it by under the fixed mm, wins over one that
+      // only reaches a mirror through the angle part, so a beam running close past one mirror
+      // towards another it hits is not pulled aside.
+      let best = null, bestTier = 9;
       for (const m of mirrors) {
         if (m === last) continue;
-        const den = d2(d, m.N); if (Math.abs(den) < 1e-6) continue;
-        const t = d2([m.p[0] - p[0], m.p[1] - p[1]], m.N) / den;
-        if (t <= 1e-3 || (best && t >= best.t)) continue;
-        const s = d2([p[0] + d[0] * t - m.p[0], p[1] + d[1] * t - m.p[1]], m.T);
-        if (Math.abs(s) <= R_MIRROR + snap) best = {t, m, s};
+        const r = [m.p[0] - p[0], m.p[1] - p[1]];
+        let cand = null;
+        const den = d2(d, m.N);
+        if (Math.abs(den) > 1e-6) {
+          const t = d2(r, m.N) / den, s = d2([p[0] + d[0] * t - m.p[0], p[1] + d[1] * t - m.p[1]], m.T);
+          if (t > 1e-3 && Math.abs(s) <= R_MIRROR) cand = {t, m, s, tier: 0};
+        }
+        if (!cand) {
+          for (const sg of [-1, 1]) {   // nearest disc edge to the beam
+            const e = [r[0] + m.T[0] * sg * R_MIRROR, r[1] + m.T[1] * sg * R_MIRROR];
+            const te = d2(e, d); if (te <= 1e-3) continue;
+            const miss = Math.abs(d[0] * e[1] - d[1] * e[0]);
+            const tier = miss <= snap ? 1 : miss <= snap + te * snapT ? 2 : 9;
+            if (tier < 9 && (!cand || miss < cand.miss)) cand = {t: te, m, s: sg * R_MIRROR, tier, miss};
+          }
+          if (cand && m.cfg.oneSide) {   // never let the magnet steer a beam onto a mirror's back
+            const q = [r[0] + m.T[0] * cand.s, r[1] + m.T[1] * cand.s];
+            if (d2(q, m.N) > 0) cand = null;
+          }
+        }
+        if (!cand) continue;
+        const g = cand.tier <= 1 ? 0 : 1;   // hits and mm-snaps compete on distance; angle-snaps only if none
+        if (!best || g < bestTier || (g === bestTier && cand.t < best.t)) { best = cand; bestTier = g; }
       }
       for (const o of lasers) {   // another laser's housing blocks the beam (about 39 x 24 mm)
         if (o === L && bounce === 0) continue;

@@ -17,7 +17,7 @@ Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The ca
 3. The field of view is fitted automatically (*auto FOV*) whenever a cube shows two side faces, and kept per camera (lens) and resolution. Phones differ: a main camera is about 65 degrees, an ultra-wide over 110 (and distorted, so poses fit less well); pick the lens under *Lens* in Settings, the main one works best. It can also be calibrated by hand: tap *Calibrate FOV* and show a cube with two side faces visible (a corner towards the camera), moving it around the picture until 40 views are collected. With the wrong field of view the outlines still fit, but directions on the table come out wrong (the beam skews, misses mirrors). Two side faces of a cube must be 90° apart and point back to the same centre, which only holds for the right field of view. The result is saved; *Camera FOV* can also be set by hand. (Reference: a checkerboard calibration of a Samsung Galaxy S21 FE main camera in 16:9 gave 65.3 degrees horizontal with negligible lens distortion, so the default of 65 degrees suits phones with a 26 mm main camera.)
 4. *Beam height* is the beam's height above the cube top (20 mm + the tile and its connector); *show tags & cubes* draws what was detected; *show rejected tags* adds the detections that were not used, in red (mostly false positives of the small tag16h5 code family).
 
-A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidden cubes* seconds, drawn dashed, and keeps reflecting the beam. Since a hand-held camera moves all the time, it is kept relative to the cubes still in view: their motion from frame to frame (as the camera sees it) is applied to it. With no cube in view it stays where it was. *Mirror snap* lets a beam that just misses a disc still hit it, which keeps the picture steady despite small pose errors. *Reset* forgets all cubes.
+A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidden cubes* seconds, drawn dashed, and keeps reflecting the beam. Since a hand-held camera moves all the time, it is kept relative to the cubes still in view: their motion from frame to frame (as the camera sees it) is applied to it. With no cube in view it stays where it was. *Mirror snap* bends a beam that runs just past a mirror disc onto it, as if the mirrors were slightly magnetic, since tag poses are a few millimetres and degrees off: it may miss the disc's edge by the set millimetres plus the set angle's worth of the distance to the mirror (8 mm + 3 degrees, so about 20 mm at 25 cm). A beam that really hits a mirror wins over one only reached through the angle part, and a near miss never sends a beam onto the back of a one-sided mirror. *Reset* forgets all cubes.
 
 ## How it works
 
@@ -28,7 +28,7 @@ A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidd
 
 ## Version
 
-The version (e.g. `v14 (2026-12-02)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `v15 (2026-12-02)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 
