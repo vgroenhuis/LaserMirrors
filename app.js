@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v16 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v17 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -196,7 +196,7 @@ function saveShot(DW, DH) {
 
 // ---------- tracking ----------
 const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
-let U = UP0.slice(), uSeen = false;
+let U = UP0.slice(), uSeen = false, upTime = -1e9;   // upTime: when U was last found from tags
 // The table plane: dot(U, p) = tableH for points on it (camera at the origin). Found in every frame (see refineTable).
 let tableH = null;
 let layoutFrame = null;   // the last camera -> world fit of the layout (see detectAndTrack)
@@ -261,6 +261,25 @@ function cubeFromTag(d, prevX, cam) {
     if (prevX) for (let i = 1; i < 4; i++) { const Xi = rotAbout(n, U, -i * Math.PI / 2); if (dot(Xi, prevX) > dot(X, prevX)) { X = Xi; k = i; } }
   }
   return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
+}
+
+// How far a tag's corners are from a true 30 mm square at the tag's fitted pose, relative to its
+// size in the picture. Any four corners are some square in perspective, but with the focal length
+// known they must fit one square: a corner pulled off the tag (its white border lost in a shadow,
+// merged with a dark object next to it) cannot, and such a tag would tilt the whole cube.
+function squareMisfit(d, f, cx, cy) {
+  const R = d.pose.R, t = d.pose.t, h = TAG / 2;
+  const proj = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([x, y]) => {
+    const P = add(t, add(mul(R[0], x), mul(R[1], y)));
+    return [f * P[0] / P[2] + cx, f * P[1] / P[2] + cy];
+  });
+  const c = d.corners;
+  let worst = 0, side = 0;
+  for (let i = 0; i < 4; i++) {
+    worst = Math.max(worst, Math.min(...proj.map(q => Math.hypot(q[0] - c[i].x, q[1] - c[i].y))));
+    side += Math.hypot(c[i].x - c[(i + 1) % 4].x, c[i].y - c[(i + 1) % 4].y) / 4;
+  }
+  return worst / side;
 }
 
 // The table plane in camera coordinates: dot(U, p) = tableH for points on it. It is found anew
@@ -329,38 +348,63 @@ function detectAndTrack(now, pw, ph, sx) {
   const okTag = d => {
     const c = d.corners, sides = c.map((p, i) => Math.hypot(p.x - c[(i + 1) % 4].x, p.y - c[(i + 1) % 4].y));
     return d.id <= 29 && d.margin >= S.margin && Math.min(...sides) >= 8 &&
-      Math.min(...sides) / Math.max(...sides) > 0.3 && d.pose && d.pose.t[2] > 0;
+      Math.min(...sides) / Math.max(...sides) > 0.3 && d.pose && d.pose.t[2] > 0 &&
+      squareMisfit(d, f, pw / 2, ph / 2) < 0.04;   // good tags: under 0.02 (a pixel or two)
   };
   // Up, straight from this frame: a cube showing two side faces has its vertical edge along the
   // cross product of their normals. This needs no earlier estimate, so a wrong one (e.g. after a
   // frame with one face-on tag, which reads the same turned 90 degrees) cannot lock in.
-  const normals = new Map();
-  for (const d of dets) if (okTag(d)) {
-    if (!normals.has(d.id)) normals.set(d.id, []);
-    normals.get(d.id).push(mul(d.pose.R[2], -1));
-  }
-  let up2 = [0, 0, 0];
-  for (const list of normals.values()) for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-    if (Math.abs(dot(list[i], list[j])) > 0.5) continue;            // not two faces of one cube
-    let v = cross(list[i], list[j]); const s = len(v);
-    v = mul(v, 1 / s);
-    const ref = uSeen && Math.abs(dot(v, U)) > 0.3 ? U : [0, -1, 0];   // camera held roughly upright
-    if (dot(v, ref) < 0) v = mul(v, -1);
-    up2 = add(up2, mul(v, s));
-  }
-  if (len(up2) > 0.5) U = norm(up2);
-  for (const d of dets) {
-    const c = d.corners, ok = okTag(d);
-    let cube = null;
-    if (ok) {
-      const tr = tracks.get(d.id);
-      cube = cubeFromTag(d, tr && tr.X, {f, cx: pw / 2, cy: ph / 2});
-      if (cube) {
-        if (!obs.has(d.id)) obs.set(d.id, []);
-        obs.get(d.id).push(cube);
-      }
+  const cam = {f, cx: pw / 2, cy: ph / 2};
+  const cand = dets.filter(okTag);
+  const upFrom = list => {
+    const normals = new Map();
+    for (const d of list) {
+      if (!normals.has(d.id)) normals.set(d.id, []);
+      normals.get(d.id).push(mul(d.pose.R[2], -1));
     }
-    lastTags.push({id: d.id, corners: c.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
+    let up = [0, 0, 0];
+    for (const ns of normals.values()) for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) {
+      if (Math.abs(dot(ns[i], ns[j])) > 0.3) continue;                // not two faces of one cube (90 +- 17 degrees)
+      let v = cross(ns[i], ns[j]); const s = len(v);
+      v = mul(v, 1 / s);
+      const ref = uSeen && Math.abs(dot(v, U)) > 0.3 ? U : [0, -1, 0];   // camera held roughly upright
+      if (dot(v, ref) < 0) v = mul(v, -1);
+      up = add(up, mul(v, s));
+    }
+    return len(up) > 0.5 ? norm(up) : null;
+  };
+  const up2 = upFrom(cand);
+  if (up2) U = up2;
+  const sight = d => { const tr = tracks.get(d.id); return cubeFromTag(d, tr && tr.X, cam); };
+  // A tag with a corner off (its white border lost in a shadow, merged with something dark next
+  // to it) still decodes, but its pose tilts: the cube it gives leans 30-50 degrees, and can be read
+  // as the wrong face. Every cube stands upright on the table, so a tag whose up axis is far from
+  // the others' (or from the last frame's, with nothing else in view) is dropped, and up is found
+  // again without it. Good tags stay within about 12 degrees, even on a distorted ultra-wide picture.
+  const COS20 = Math.cos(20 * Math.PI / 180);
+  let sights = cand.map(d => ({d, c: sight(d)})).filter(x => x.c);
+  let ref = null;
+  if (sights.length >= 2) {   // the sighting that agrees with most others, and the mean of those
+    let bestN = 0, group = null;
+    for (const a of sights) { const g = sights.filter(b => dot(a.c.Z, b.c.Z) > COS20); if (g.length > bestN) { bestN = g.length; group = g; } }
+    if (bestN >= 2) ref = norm(group.reduce((z, x) => add(z, x.c.Z), [0, 0, 0]));
+  }
+  if (!ref) ref = up2 || (uSeen && now - upTime < 500 ? U : null);   // the camera turns little in half a second
+  if (ref) {
+    const bad = new Set(sights.filter(x => dot(x.c.Z, ref) <= COS20).map(x => x.d));
+    if (bad.size) {
+      U = upFrom(cand.filter(d => !bad.has(d))) || ref;
+      sights = cand.filter(d => !bad.has(d)).map(d => ({d, c: sight(d)})).filter(x => x.c && dot(x.c.Z, U) > COS20);
+    }
+  }
+  const good = new Map(sights.map(x => [x.d, x.c]));
+  for (const d of dets) {
+    const cube = good.get(d) || null;
+    if (cube) {
+      if (!obs.has(d.id)) obs.set(d.id, []);
+      obs.get(d.id).push(cube);
+    }
+    lastTags.push({id: d.id, corners: d.corners.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
   }
   const goodDets = dets.filter(d => d.id <= 29 && d.margin >= S.margin);
   if (calib) calibCollect(goodDets, pw, ph, now); else autoFovCollect(goodDets, pw, ph, now);
@@ -372,6 +416,7 @@ function detectAndTrack(now, pw, ph, sx) {
     seen.push([id, mul(c, 1 / W), X, W, Z]);
   }
   refineTable(seen);
+  if (seen.length) upTime = now;
 
   // The layout. A hand-held camera moves all the time, so a cube's place in camera coordinates says
   // little from one frame to the next; but the cubes stand still on the table, so their places
@@ -446,8 +491,10 @@ function detectAndTrack(now, pw, ph, sx) {
   }
   // Every cube, seen or hidden, is drawn from its kept world pose.
   const hTable = tableH !== null && S.flat ? tableH + HALF : null;
-  const cam = {f, cx: pw / 2, cy: ph / 2, w: pw, h: ph};
+  cam.w = pw; cam.h = ph;
   const anyTags = meas.length > 0;
+  // a cube whose id is read but whose tags were all rejected (a misread corner) is still there
+  const sawId = new Set(dets.filter(d => d.margin >= S.margin).map(d => d.id));
   for (const [id, tr] of tracks) {
     if (!tr.seenNow) {
       tr.n = 0;
@@ -466,7 +513,7 @@ function detectAndTrack(now, pw, ph, sx) {
     // A hidden cube with a tag that should be in plain view (well inside the picture, facing the
     // camera, large enough, not behind a cube in view) while other tags are read fine has been
     // taken away. A short grace time covers a hand passing in front of it.
-    if (!gone && anyTags && tagShouldShow(tr, id, cam)) {
+    if (!gone && anyTags && !sawId.has(id) && tagShouldShow(tr, id, cam)) {
       if (tr.expectSince == null) tr.expectSince = now;
       else if (now - tr.expectSince > 700) gone = true;
     } else tr.expectSince = null;
@@ -479,9 +526,10 @@ function tagShouldShow(tr, id, cam) {
   for (let k = 0; k < 4; k++) {
     const n = rotAbout(tr.X, U, k * Math.PI / 2), fc = add(tr.c, mul(n, HALF));
     if (fc[2] < 0.05) continue;
-    if (dot(n, norm(fc)) > -0.55) continue;                     // seen at over about 57 degrees, or from behind
+    const cv = -dot(n, norm(fc));                                 // cosine of the viewing angle
+    if (cv < 0.35) continue;                                      // seen at over about 70 degrees, or from behind
     const px = cam.f * TAG / fc[2];                               // tag size in pixels
-    if (px < 22) continue;
+    if (px < 22 || px * cv < 16) continue;                        // too small, or too foreshortened, to read
     const q = pr(fc), mg = px;                                    // the whole tag well inside the picture
     if (q[0] < mg || q[0] > cam.w - mg || q[1] < mg || q[1] > cam.h - mg) continue;
     let covered = false;                                          // a nearer cube in view in front of it
