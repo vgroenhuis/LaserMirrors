@@ -16,12 +16,12 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v11 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v12 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, rejected: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, topTags: false, tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
@@ -205,7 +205,7 @@ function edgeHeading(d, r0, cam) {
 function cubeFromTag(d, prevX, cam) {
   const xt = d.pose.R[0], yt = d.pose.R[1], zt = d.pose.R[2], t = d.pose.t;
   const out = norm(mul(zt, -1));                       // the face's outward normal
-  if (dot(out, U) > 0.6) {                             // top face: tag's top edge to +Y, so x_t is +X
+  if (S.topTags && dot(out, U) > 0.6) {               // top face: tag's top edge to +Y, so x_t is +X
     return {face: 4, c: sub(t, mul(U, HALF)), X: horiz(xt, U), Z: out, w: 0.4};
   }
   // Side face k (+X, +Y, -X, -Y counterclockwise from above), tag turned k quarter turns
@@ -298,11 +298,31 @@ function detectAndTrack(now, pw, ph, sx) {
 
   const obs = new Map();   // id -> [cube sightings]
   lastTags = [];
-  for (const d of dets) {
-    const c = d.corners;
-    const sides = c.map((p, i) => Math.hypot(p.x - c[(i + 1) % 4].x, p.y - c[(i + 1) % 4].y));
-    const ok = d.id <= 29 && d.margin >= S.margin && Math.min(...sides) >= 8 &&
+  const okTag = d => {
+    const c = d.corners, sides = c.map((p, i) => Math.hypot(p.x - c[(i + 1) % 4].x, p.y - c[(i + 1) % 4].y));
+    return d.id <= 29 && d.margin >= S.margin && Math.min(...sides) >= 8 &&
       Math.min(...sides) / Math.max(...sides) > 0.3 && d.pose && d.pose.t[2] > 0;
+  };
+  // Up, straight from this frame: a cube showing two side faces has its vertical edge along the
+  // cross product of their normals. This needs no earlier estimate, so a wrong one (e.g. after a
+  // frame with one face-on tag, which reads the same turned 90 degrees) cannot lock in.
+  const normals = new Map();
+  for (const d of dets) if (okTag(d)) {
+    if (!normals.has(d.id)) normals.set(d.id, []);
+    normals.get(d.id).push(mul(d.pose.R[2], -1));
+  }
+  let up2 = [0, 0, 0];
+  for (const list of normals.values()) for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    if (Math.abs(dot(list[i], list[j])) > 0.5) continue;            // not two faces of one cube
+    let v = cross(list[i], list[j]); const s = len(v);
+    v = mul(v, 1 / s);
+    const ref = uSeen && Math.abs(dot(v, U)) > 0.3 ? U : [0, -1, 0];   // camera held roughly upright
+    if (dot(v, ref) < 0) v = mul(v, -1);
+    up2 = add(up2, mul(v, s));
+  }
+  if (len(up2) > 0.5) U = norm(up2);
+  for (const d of dets) {
+    const c = d.corners, ok = okTag(d);
     let cube = null;
     if (ok) {
       const tr = tracks.get(d.id);

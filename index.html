@@ -78,6 +78,7 @@
   <label title="Heading from the tags' horizontal edges instead of their pose (better for tags seen face-on)"><input id="edgeYaw" type="checkbox"> heading from tag edges</label>
   <label title="All cubes stand on one flat table: they are drawn and traced at one common height"><input id="flat" type="checkbox"> flat table</label>
   <label><input id="tags" type="checkbox"> show tags &amp; cubes</label>
+  <label title="Only for cubes without a tile on top"><input id="topTags" type="checkbox"> tags on cube tops</label>
   <label title="Also draw tag detections that were rejected (false positives, weak or tilted tags), in red"><input id="rejected" type="checkbox"> show rejected tags</label>
   <label>Camera <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
   <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
@@ -98,6 +99,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>
