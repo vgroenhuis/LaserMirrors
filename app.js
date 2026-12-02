@@ -18,7 +18,7 @@ const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('laserMirrors.settings', DEFAULTS);
@@ -668,6 +668,7 @@ function drawOverlay(DW, DH, now) {
   const proj = projector(DW, DH), lw = Math.max(1.5, DW / 640);
   octx.lineWidth = lw; octx.font = `bold ${Math.round(DW / 55)}px system-ui`;
   if (S.tags) for (const t of lastTags) {
+    if (!t.ok && !S.rejected) continue;
     octx.strokeStyle = t.ok ? 'rgba(50,255,100,0.5)' : 'rgba(255,85,85,0.5)'; octx.beginPath();
     t.corners.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
     const c = t.corners.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
