@@ -154,12 +154,12 @@ function saveShot(DW, DH) {
 
 // ---------- tracking ----------
 const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
-let U = UP0.slice(), upSamples = 0;
+let U = UP0.slice(), Utag = UP0.slice(), upSamples = 0, uRefined = false;
 // The table plane: dot(U, p) = tableH for points on it (camera at the origin). Learnt like U.
 let tableH = null, hSamples = 0;
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); U = UP0.slice(); upSamples = 0; tableH = null; hSamples = 0; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); U = UP0.slice(); Utag = UP0.slice(); upSamples = 0; uRefined = false; tableH = null; hSamples = 0; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -233,6 +233,38 @@ function onTable(c) {
   return sub(c, mul(U, dot(c, U) - (tableH + HALF)));
 }
 
+// The table's normal from the cubes themselves: their centres all lie at one height, so the
+// normal is square to the line between any two of them. A tag's up axis tilts with its pose
+// error (several degrees for a tag seen face-on from a low camera, which puts cubes centimetres
+// too high or low); the line between two cubes is known far better. Solved as least squares
+// with the tag-based normal as a weak prior, then smoothed over frames. Also learns the table's
+// height. seen: [[id, centre, ...]] of the cubes detected in this frame.
+function solve3(A, b) {
+  const d = (a, b, c) => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+  const col = j => [A[0][j], A[1][j], A[2][j]], D = d(col(0), col(1), col(2));
+  return [d(b, col(1), col(2)) / D, d(col(0), b, col(2)) / D, d(col(0), col(1), b) / D];
+}
+function refineTable(seen) {
+  if (seen.length >= 2) {
+    const lam = 400;                                     // prior: about 3 degrees
+    const A = [[lam, 0, 0], [0, lam, 0], [0, 0, lam]];
+    for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) {
+      const e = sub(seen[j][1], seen[i][1]), w = 1 / (0.004 * 0.004);   // ~4 mm height noise per pair
+      for (let r = 0; r < 3; r++) for (let q = 0; q < 3; q++) A[r][q] += w * e[r] * e[q];
+    }
+    const prior = Utag;
+    let Un = norm(solve3(A, mul(prior, lam)));
+    if (dot(Un, prior) < 0) Un = mul(Un, -1);
+    if (dot(Un, Utag) > Math.cos(25 * Math.PI / 180)) {   // far off the tags: a bad detection
+      U = uRefined ? norm(lerp3(U, Un, 0.3)) : Un; uRefined = true;
+    }
+  }
+  for (const [, c] of seen) {
+    const h = dot(c, U) - HALF, b = hSamples < 30 ? 0.15 : 0.05;
+    tableH = tableH === null ? h : tableH + (h - tableH) * b; hSamples++;
+  }
+}
+
 function detectAndTrack(now, pw, ph, sx) {
   const pctx = procCanvas.getContext('2d', {willReadFrequently: true});
   pctx.drawImage(source, 0, 0, pw, ph);
@@ -257,11 +289,10 @@ function detectAndTrack(now, pw, ph, sx) {
       const tr = tracks.get(d.id);
       cube = cubeFromTag(d, tr && tr.X, {f, cx: pw / 2, cy: ph / 2});
       if (cube) {
-        // learn the table's normal from upright side tags (their in-plane axis is accurate)
+        // a first guess of the table's normal: the upright side tags' up axes
         const a = upSamples < 30 ? 0.15 : 0.02 * cube.w;
-        U = norm(lerp3(U, cube.Z, a)); upSamples++;
-        const h = dot(cube.c, U) - HALF, b = hSamples < 30 ? 0.15 : 0.02 * cube.w;
-        tableH = tableH === null ? h : tableH + (h - tableH) * b; hSamples++;
+        Utag = norm(lerp3(Utag, cube.Z, a)); upSamples++;
+        if (!uRefined) U = Utag;
         if (!obs.has(d.id)) obs.set(d.id, []);
         obs.get(d.id).push(cube);
       }
@@ -270,11 +301,17 @@ function detectAndTrack(now, pw, ph, sx) {
   }
   if (calib) calibCollect(dets.filter(d => d.id <= 29 && d.margin >= S.margin), pw, ph, now);
 
-  for (const tr of tracks.values()) tr.seenNow = false;
+  const seen = [];   // [id, raw centre, X sum, weight]
   for (const [id, list] of obs) {
     let W = 0, c = [0, 0, 0], X = [0, 0, 0];
     for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); }
-    c = onTable(mul(c, 1 / W)); X = horiz(X, U);
+    seen.push([id, mul(c, 1 / W), X, W]);
+  }
+  refineTable(seen);
+
+  for (const tr of tracks.values()) tr.seenNow = false;
+  for (const [id, c0, X0] of seen) {
+    const c = onTable(c0), X = horiz(X0, U);
     let tr = tracks.get(id);
     if (!tr) { tr = {c, X, n: 0, confirmed: false}; tracks.set(id, tr); }
     const jump = len(sub(c, tr.c)) > 0.03 || dot(X, tr.X) < Math.cos(15 * Math.PI / 180);
@@ -631,17 +668,17 @@ function drawOverlay(DW, DH, now) {
   const proj = projector(DW, DH), lw = Math.max(1.5, DW / 640);
   octx.lineWidth = lw; octx.font = `bold ${Math.round(DW / 55)}px system-ui`;
   if (S.tags) for (const t of lastTags) {
-    octx.strokeStyle = t.ok ? '#3f6' : '#f55'; octx.beginPath();
+    octx.strokeStyle = t.ok ? 'rgba(50,255,100,0.5)' : 'rgba(255,85,85,0.5)'; octx.beginPath();
     t.corners.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
     const c = t.corners.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
-    octx.fillStyle = t.ok ? '#3f6' : '#f55';
+    octx.fillStyle = t.ok ? 'rgba(50,255,100,0.6)' : 'rgba(255,85,85,0.6)';
     octx.fillText(t.id + (t.face >= 0 ? ' ' + ['+X', '+Y', '-X', '-Y', 'top'][t.face] : ''), c[0] - 10, c[1] + 5);
   }
   for (const [id, tr] of tracks) {
     if (!tr.confirmed) continue;
     const hidden = !tr.seenNow, sel = id === selected;
     if (!(S.tags || hidden || sel)) continue;
-    octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.55)' : 'rgba(120,230,255,0.8)';
+    octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.4)' : 'rgba(120,230,255,0.45)';
     octx.setLineDash(hidden ? [6, 5] : []); octx.lineWidth = sel ? lw * 2 : lw;
     octx.beginPath();
     for (const [a, b] of cubeEdges(tr)) { const pa = proj(a), pb = proj(b); if (pa && pb) { octx.moveTo(...pa); octx.lineTo(...pb); } }
