@@ -154,12 +154,12 @@ function saveShot(DW, DH) {
 
 // ---------- tracking ----------
 const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
-let U = UP0.slice(), Utag = UP0.slice(), upSamples = 0, uRefined = false;
-// The table plane: dot(U, p) = tableH for points on it (camera at the origin). Learnt like U.
-let tableH = null, hSamples = 0;
+let U = UP0.slice(), uSeen = false;
+// The table plane: dot(U, p) = tableH for points on it (camera at the origin). Found in every frame (see refineTable).
+let tableH = null;
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); U = UP0.slice(); Utag = UP0.slice(); upSamples = 0; uRefined = false; tableH = null; hSamples = 0; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); U = UP0.slice(); uSeen = false; tableH = null; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -223,46 +223,53 @@ function cubeFromTag(d, prevX, cam) {
   return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
 }
 
-// All cubes stand on one flat table: put each cube centre at the same height above the table
-// plane (averaged over all tags and frames), so beams leave and meet cubes at one height and the
-// cubes neither float nor sink. Only the height is set; moving a cube along its viewing ray to the
-// plane instead would also fix its distance, but needs the table's tilt to well under a degree
-// (at a 25 degree view, 1 degree is 15+ mm along the ray), worse than a tag's own depth.
-function onTable(c) {
-  if (!S.flat || tableH === null || hSamples < 10) return c;
-  return sub(c, mul(U, dot(c, U) - (tableH + HALF)));
-}
-
-// The table's normal from the cubes themselves: their centres all lie at one height, so the
-// normal is square to the line between any two of them. A tag's up axis tilts with its pose
-// error (several degrees for a tag seen face-on from a low camera, which puts cubes centimetres
-// too high or low); the line between two cubes is known far better. Solved as least squares
-// with the tag-based normal as a weak prior, then smoothed over frames. Also learns the table's
-// height. seen: [[id, centre, ...]] of the cubes detected in this frame.
+// The table plane in camera coordinates: dot(U, p) = tableH for points on it. It is found anew
+// in every frame (smoothed lightly), since a hand-held camera moves and tilts all the time.
+// U: first the detected tags' up axes; with two or more cubes in view, corrected from the cubes
+// themselves: their centres all lie at one height, so U is square to the line between any two.
+// (A tag's up axis tilts with its pose error, several degrees for a tag seen face-on from a low
+// camera; the line between two cubes is known far better.) Least squares with the tags' axes as
+// a weak prior; each cube's height counts by how well its distance is known (a tag's depth
+// error grows with the square of its distance).
+// seen: [[id, centre, X sum, weight, Z sum]] of the cubes detected in this frame.
+const heightSigma = c => 0.002 * Math.max(1, (len(c) / 0.3) ** 2);   // m
 function solve3(A, b) {
   const d = (a, b, c) => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
   const col = j => [A[0][j], A[1][j], A[2][j]], D = d(col(0), col(1), col(2));
   return [d(b, col(1), col(2)) / D, d(col(0), b, col(2)) / D, d(col(0), col(1), b) / D];
 }
 function refineTable(seen) {
+  if (!seen.length) { tableH = null; return; }
+  let Uf = [0, 0, 0];
+  for (const o of seen) Uf = add(Uf, o[4]);
+  Uf = norm(Uf);
   if (seen.length >= 2) {
     const lam = 400;                                     // prior: about 3 degrees
     const A = [[lam, 0, 0], [0, lam, 0], [0, 0, lam]];
     for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) {
-      const e = sub(seen[j][1], seen[i][1]), w = 1 / (0.004 * 0.004);   // ~4 mm height noise per pair
+      const e = sub(seen[j][1], seen[i][1]), w = 1 / (heightSigma(seen[i][1]) ** 2 + heightSigma(seen[j][1]) ** 2);
       for (let r = 0; r < 3; r++) for (let q = 0; q < 3; q++) A[r][q] += w * e[r] * e[q];
     }
-    const prior = Utag;
-    let Un = norm(solve3(A, mul(prior, lam)));
-    if (dot(Un, prior) < 0) Un = mul(Un, -1);
-    if (dot(Un, Utag) > Math.cos(25 * Math.PI / 180)) {   // far off the tags: a bad detection
-      U = uRefined ? norm(lerp3(U, Un, 0.3)) : Un; uRefined = true;
-    }
+    let Un = norm(solve3(A, mul(Uf, lam)));
+    if (dot(Un, Uf) < 0) Un = mul(Un, -1);
+    if (dot(Un, Uf) > Math.cos(25 * Math.PI / 180)) Uf = Un;   // far off the tags: a bad detection
   }
-  for (const [, c] of seen) {
-    const h = dot(c, U) - HALF, b = hSamples < 30 ? 0.15 : 0.05;
-    tableH = tableH === null ? h : tableH + (h - tableH) * b; hSamples++;
-  }
+  U = uSeen ? norm(lerp3(U, Uf, 0.5)) : Uf; uSeen = true;
+  let sw = 0, sh = 0;
+  for (const [, c] of seen) { const w = heightSigma(c) ** -2; sw += w; sh += w * (dot(c, U) - HALF); }
+  tableH = sh / sw;
+}
+
+// All cubes stand on one flat table: put each cube centre at the same height above the table
+// plane, so beams leave and meet cubes at one height and the cubes neither float nor sink. Only
+// the height is set; moving a cube along its viewing ray to the plane instead would also fix its
+// distance, but needs the table's tilt to well under a degree (at a 25 degree view, 1 degree is
+// 15+ mm along the ray), worse than a tag's own depth. A correction over 15 mm means something
+// does not fit (a cube held up, a misread tag): then the cube's own tags are trusted.
+function onTable(c) {
+  if (!S.flat || tableH === null) return c;
+  const dh = dot(c, U) - (tableH + HALF);
+  return Math.abs(dh) > 0.015 ? c : sub(c, mul(U, dh));
 }
 
 function detectAndTrack(now, pw, ph, sx) {
@@ -289,10 +296,6 @@ function detectAndTrack(now, pw, ph, sx) {
       const tr = tracks.get(d.id);
       cube = cubeFromTag(d, tr && tr.X, {f, cx: pw / 2, cy: ph / 2});
       if (cube) {
-        // a first guess of the table's normal: the upright side tags' up axes
-        const a = upSamples < 30 ? 0.15 : 0.02 * cube.w;
-        Utag = norm(lerp3(Utag, cube.Z, a)); upSamples++;
-        if (!uRefined) U = Utag;
         if (!obs.has(d.id)) obs.set(d.id, []);
         obs.get(d.id).push(cube);
       }
@@ -301,11 +304,11 @@ function detectAndTrack(now, pw, ph, sx) {
   }
   if (calib) calibCollect(dets.filter(d => d.id <= 29 && d.margin >= S.margin), pw, ph, now);
 
-  const seen = [];   // [id, raw centre, X sum, weight]
+  const seen = [];   // [id, raw centre, X sum, weight, up-axis sum]
   for (const [id, list] of obs) {
-    let W = 0, c = [0, 0, 0], X = [0, 0, 0];
-    for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); }
-    seen.push([id, mul(c, 1 / W), X, W]);
+    let W = 0, c = [0, 0, 0], X = [0, 0, 0], Z = [0, 0, 0];
+    for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); Z = add(Z, mul(o.Z, o.w)); }
+    seen.push([id, mul(c, 1 / W), X, W, Z]);
   }
   refineTable(seen);
 
@@ -756,6 +759,6 @@ function frame(now) {
   const list = [...tracks].filter(([, t]) => t.confirmed)
     .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
   $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length}` +
-    (upSamples ? '' : ' | looking for upright cubes...');
+    (uSeen ? '' : ' | looking for upright cubes...');
 }
 requestAnimationFrame(frame);
