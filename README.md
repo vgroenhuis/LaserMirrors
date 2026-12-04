@@ -30,7 +30,7 @@ A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidd
 
 ## Version
 
-The version (e.g. `v18 (2026-12-02)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `v19 (2026-12-04)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

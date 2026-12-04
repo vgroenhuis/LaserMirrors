@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v18 (2026-12-02)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v19 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -211,8 +211,7 @@ function startClip() {
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { $('rec').innerHTML = 'Not supported'; setTimeout(() => $('rec').innerHTML = REC_LABEL, 2000); return; }
   const canvas = document.createElement('canvas');
   canvas.width = glc.width & ~1; canvas.height = glc.height & ~1;   // even sizes for the video encoder
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(glc, 0, 0); ctx.drawImage(ov, 0, 0);
+  const ctx = canvas.getContext('2d');   // filled from the frame loop only: outside it the WebGL canvas reads back empty
   const pixels = canvas.width * canvas.height;
   const mr = new MediaRecorder(canvas.captureStream(30), {mimeType: type || undefined, videoBitsPerSecond: Math.min(6e6, Math.max(2e6, pixels * 4))});
   rec = {canvas, ctx, mr, chunks: [], t0: performance.now()};
@@ -229,7 +228,6 @@ function startClip() {
     $('rec').classList.remove('on'); $('rec').innerHTML = '&#10003; Saved';
     setTimeout(() => { if (!rec) $('rec').innerHTML = REC_LABEL; }, 1500);
   };
-  mr.start(500);
   $('rec').classList.add('on');
   const tick = () => {
     if (!rec) return;
@@ -240,16 +238,18 @@ function startClip() {
   rec.timer = setInterval(tick, 200); tick();
 }
 function stopClip() {
-  if (!rec || rec.mr.state === 'inactive') return;
+  if (!rec) return;
   clearInterval(rec.timer);
+  if (rec.mr.state === 'inactive') { rec = null; $('rec').classList.remove('on'); $('rec').innerHTML = REC_LABEL; return; }
   $('rec').innerHTML = '&#8987; Saving...';
   rec.mr.stop();
 }
 $('rec').onclick = () => rec ? stopClip() : startClip();
 function recordFrame() {   // right after drawing, every frame
-  if (!rec || rec.mr.state !== 'recording') return;
+  if (!rec || rec.mr.state === 'stopping' || (rec.mr.state === 'inactive' && rec.started)) return;
   rec.ctx.drawImage(glc, 0, 0, rec.canvas.width, rec.canvas.height);
   rec.ctx.drawImage(ov, 0, 0, rec.canvas.width, rec.canvas.height);
+  if (!rec.started) { rec.started = true; rec.mr.start(500); rec.t0 = performance.now(); }   // first frame is a full one
 }
 
 // ---------- tracking ----------
