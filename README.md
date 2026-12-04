@@ -18,7 +18,7 @@ Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The ca
 4. *Save picture* downloads the current view (video, beam and overlay) as a JPEG; *Record clip* records it as a video of up to 5 seconds (tap again to stop early), downloaded as MP4 or WebM depending on the browser (a few MB at most).
 5. *Beam height* is the beam's height above the cube top (20 mm + the tile and its connector); *show tags & cubes* draws what was detected; *show rejected tags* adds the detections that were not used, in red (mostly false positives of the small tag16h5 code family).
 
-A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidden cubes* seconds, drawn dashed, and keeps reflecting the beam. It stays put relative to the cubes still in view (see the layout below); with no cube in view it stays where it was on screen. A hidden cube is dropped at once (after 0.7 s) when one of its tags should clearly be readable - well inside the picture, seen at under about 70 degrees, large enough, not behind a cube in view - while other tags are read fine and its own id is not read at all: then the cube has been taken away. *Mirror snap* bends a beam that runs just past a mirror disc onto it, as if the mirrors were slightly magnetic, since tag poses are a few millimetres and degrees off: it may miss the disc's edge by the set millimetres plus the set angle's worth of the distance to the mirror (8 mm + 3 degrees, so about 20 mm at 25 cm). A beam that really hits a mirror wins over one only reached through the angle part, and a near miss never sends a beam onto the back of a one-sided mirror. *Reset* forgets all cubes.
+A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidden cubes* seconds, drawn dashed, and keeps reflecting the beam. It stays put relative to the cubes still in view (see the layout below); with no cube in view it stays where it was on screen. A hidden cube is dropped at once (after 0.7 s) when one of its tags should clearly be readable - well inside the picture, seen at under about 70 degrees, large enough, not behind another cube or the mirror disc or laser standing on it - while other tags are read fine and its own id is not read at all: then the cube has been taken away. *Mirror snap* bends a beam that runs just past a mirror disc onto it, as if the mirrors were slightly magnetic, since tag poses are a few millimetres and degrees off: it may miss the disc's edge by the set millimetres plus the set angle's worth of the distance to the mirror (8 mm + 3 degrees, so about 20 mm at 25 cm). A beam that really hits a mirror wins over one only reached through the angle part, and a near miss never sends a beam onto the back of a one-sided mirror. *Reset* forgets all cubes.
 
 ## How it works
 
@@ -41,7 +41,7 @@ A variant modelled on the mirrors of an EUV lithography machine: cube #0 is a di
 
 ## Version
 
-The version (e.g. `v22 (2026-12-04)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `v23 (2026-12-04)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

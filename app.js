@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v22 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v23 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -638,11 +638,19 @@ function tagShouldShow(tr, id, cam) {
     if (px < 22 || px * cv < 16) continue;                        // too small, or too foreshortened, to read
     const q = pr(fc), mg = px;                                    // the whole tag well inside the picture
     if (q[0] < mg || q[0] > cam.w - mg || q[1] < mg || q[1] > cam.h - mg) continue;
-    let covered = false;                                          // a nearer cube in view in front of it
+    let covered = false;   // a nearer cube in front of it: its body, or what stands on it (mirror disc, laser housing)
     for (const [id2, t2] of tracks) {
-      if (id2 === id || !t2.seenNow || t2.c[2] > fc[2]) continue;
-      const q2 = pr(t2.c), r2 = cam.f * 0.035 / t2.c[2];
-      if (Math.hypot(q2[0] - q[0], q2[1] - q[1]) < r2 + px / 2) { covered = true; break; }
+      if (id2 === id || !t2.confirmed || t2.c[2] > fc[2]) continue;
+      const role = cubeCfg(id2).role, up = HALF + S.beamH / 1000;
+      const parts = [[t2.c, 0.035]];
+      if (role === 'mirror') parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
+      else if (role === 'laser') parts.push([add(t2.c, mul(U, HALF + 0.018)), 0.03]);
+      for (const [P, r] of parts) {
+        if (P[2] < 0.03) continue;
+        const q2 = pr(P);
+        if (Math.hypot(q2[0] - q[0], q2[1] - q[1]) < cam.f * r / P[2] + px / 2) { covered = true; break; }
+      }
+      if (covered) break;
     }
     if (!covered) return true;
   }
