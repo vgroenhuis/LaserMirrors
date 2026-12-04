@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v25 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v26 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -801,7 +801,7 @@ function traceBeams() {
   const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
   for (const L of lasers) {
     let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0;
-    flares.push({P: to3(p, z), s: 0.6, a: 1});
+    flares.push({P: to3(p, z), s: 0.6, a: 1, top: true});
     for (let bounce = 0; bounce < 30; bounce++) {
       // Mirror snap: tag poses are a few mm / degrees off, so a beam that runs just past a disc is
       // bent onto it ("magnetic" mirrors). The allowed miss is the sideways gap between the beam and
@@ -1021,8 +1021,13 @@ function render(now, DW, DH, beams, upload) {
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
   setK(progBeam);
   gl.uniform1f(progBeam.u.uTime, now / 1000); gl.uniform1f(progBeam.u.uGain, S.gain);
-  const bg = beamGeometry(beams.segs, beams.flares);
+  const bg = beamGeometry(beams.segs, beams.flares.filter(f => !f.top));
   if (bg.length) drawArrays(progBeam, bg, 7, [['aP', 3, 0], ['aA', 4, 3]]);
+
+  // The source's glow sits at the housing's front; drawn without the depth test, else the housing's
+  // box cuts it off with a hard edge wherever its side is nearer the camera than the glow.
+  const tg = beamGeometry([], beams.flares.filter(f => f.top), []);
+  if (tg.length) { gl.disable(gl.DEPTH_TEST); drawArrays(progBeam, tg, 7, [['aP', 3, 0], ['aA', 4, 3]]); }
   gl.depthMask(true); gl.disable(gl.BLEND);
 }
 

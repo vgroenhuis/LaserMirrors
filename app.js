@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v6 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v7 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -846,7 +846,7 @@ function traceBeams() {
     // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
     // past the mirror and may meet other mirrors.
     const src = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT];
-    flares.push({P: to3(src, L.z), s: 0.9, a: 1.2});
+    flares.push({P: to3(src, L.z), s: 0.9, a: 1.2, top: true});
     const paths = [], hits = new Map();   // mirror -> [sum x, sum y, z, count] for a flare per lit mirror
     for (let i = 0; i < nRays; i++) {
       const a = nRays === 1 ? 0 : div * (2 * i / (nRays - 1) - 1);
@@ -1092,8 +1092,13 @@ function render(now, DW, DH, beams, upload) {
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
   setK(progBeam);
   gl.uniform1f(progBeam.u.uTime, now / 1000); gl.uniform1f(progBeam.u.uGain, S.gain);
-  const bg = beamGeometry(beams.segs, beams.flares, beams.sheets);
+  const bg = beamGeometry(beams.segs, beams.flares.filter(f => !f.top), beams.sheets);
   if (bg.length) drawArrays(progBeam, bg, 7, [['aP', 3, 0], ['aA', 4, 3]]);
+
+  // The source's glow sits at the housing's front; drawn without the depth test, else the housing's
+  // box cuts it off with a hard edge wherever its side is nearer the camera than the glow.
+  const tg = beamGeometry([], beams.flares.filter(f => f.top), []);
+  if (tg.length) { gl.disable(gl.DEPTH_TEST); drawArrays(progBeam, tg, 7, [['aP', 3, 0], ['aA', 4, 3]]); }
   gl.depthMask(true); gl.disable(gl.BLEND);
 }
 
