@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v5 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v6 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -836,6 +836,9 @@ function traceBeams() {
     return {t, q, s, n: surf(m, s).n};
   };
   const segs = [], flares = [], sheets = [];
+  // A glow where light meets a mirror only shows if that side of the disc faces the camera (camera at the origin);
+  // seen from behind, the disc hides it.
+  const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
   const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
   const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
   for (const L of lasers) {
@@ -872,14 +875,17 @@ function traceBeams() {
         key += '|m' + m.id;
         path.push({A: p, B: best.q, za: z, zb: m.z, key});
         if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
-        const hm = hits.get(m) || [0, 0, m.z, 0]; hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
+        const hm = hits.get(m) || [0, 0, m.z, 0, d2(d, m.N) < 0 ? 1 : -1]; hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
         const k = 2 * d2(d, best.n);
         d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
         p = best.q; z = m.z; last = m;
       }
       paths.push(path);
     }
-    for (const [, [x, y, z, n]] of hits) flares.push({P: to3([x / n, y / n], z), s: 1.1, a: 0.7 * Math.min(1, 2 * n / nRays + 0.2)});
+    for (const [m, [x, y, z, n, side]] of hits) {
+      const P = to3([x / n, y / n], z);
+      if (seen(P, m, side)) flares.push({P, s: 1.1, a: 0.7 * Math.min(1, 2 * n / nRays + 0.2)});
+    }
     for (const path of paths) {
       let u = 0;
       for (const g of path) {

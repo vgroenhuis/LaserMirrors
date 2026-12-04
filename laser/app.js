@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v24 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v25 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -795,6 +795,9 @@ function traceBeams() {
   }
   const d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
   const segs = [], flares = [];
+  // A glow where light meets a mirror only shows if that side of the disc faces the camera (camera at the origin);
+  // seen from behind, the disc hides it.
+  const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
   const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
   for (const L of lasers) {
     let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0;
@@ -856,11 +859,11 @@ function traceBeams() {
       segs.push({A: to3(p, z), B: to3(q, m.z), u0: u, u1: u + dl});
       u += dl;
       const front = d2(di, m.N) < 0;
-      if (m.cfg.oneSide && !front) { flares.push({P: to3(q, m.z), s: 0.9, a: 0.6}); break; }
+      if (m.cfg.oneSide && !front) { if (seen(to3(q, m.z), m, -1)) flares.push({P: to3(q, m.z), s: 0.9, a: 0.6}); break; }
       const k = 2 * d2(di, m.N);
       d = [di[0] - k * m.N[0], di[1] - k * m.N[1]];
       p = q; z = m.z; last = m;
-      flares.push({P: to3(q, m.z), s: 1.3, a: 1.2});
+      if (seen(to3(q, m.z), m, front ? 1 : -1)) flares.push({P: to3(q, m.z), s: 1.3, a: 1.2});
     }
   }
   return {segs, flares};
