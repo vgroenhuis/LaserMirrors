@@ -83,10 +83,9 @@
   <label title="All cubes stand on one flat table: they are drawn and traced at one common height"><input id="flat" type="checkbox"> flat table</label>
   <label><input id="tags" type="checkbox"> show tags &amp; cubes</label>
   <label title="Also draw tag detections that were rejected (false positives, weak or tilted tags), in red"><input id="rejected" type="checkbox"> show rejected tags</label>
-  <label>Camera <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
+  <label>Resolution <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
   <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
-  <label>Lens <select id="camdev"><option value="">default</option></select></label>
-  <button id="flip">Switch camera</button>
+  <label title="Which camera: back or front, and the lens on that side (named once its field of view is known)">Camera <select id="camside"><option value="environment">back</option><option value="user">front</option></select> <span id="camdevL" style="display:contents"><select id="camdev"><option value="">auto</option></select></span></label>
   <button id="openFile">Open video/photo</button>
   <span class="hint">Tap a cube to set its role and how its tile is turned.</span>
  </div>
@@ -103,6 +102,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>

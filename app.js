@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v19 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v20 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -92,15 +92,63 @@ let camKey = null;
 function setFov(v, persist) {
   S.fov = Math.round(v * 10) / 10; $('fov').value = S.fov;
   document.querySelector('[data-for="fov"]').textContent = S.fov; save('laserMirrors.settings', S);
-  if (persist && camKey) { FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS); }
+  if (persist && camKey) {
+    FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS);
+    if (stream) listCameras(stream.getVideoTracks()[0].getSettings().deviceId);   // lens names follow the fitted FOV
+  }
 }
 $('fov').addEventListener('input', () => { if (camKey) { FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS); } });
+// Cameras are offered as a side (back/front) and a lens on that side. Lenses are named from the
+// browser's label where it says what they are (Safari: "Back Ultra Wide Camera"), otherwise from
+// the field of view fitted for them earlier (Android only says "camera2 2, facing back").
+function camFacing(d) {
+  let f = '';
+  try { f = (d.getCapabilities && d.getCapabilities().facingMode || [])[0] || ''; } catch (e) {}
+  if (f === 'user' || f === 'environment') return f;
+  if (/front|user|selfie|facetime/i.test(d.label)) return 'user';
+  if (/back|rear|environment/i.test(d.label)) return 'environment';
+  return '';
+}
+function lensName(d, n) {
+  const l = d.label || '';
+  if (/ultra ?wide/i.test(l)) return 'wide';
+  if (/tele/i.test(l)) return 'tele';
+  if (/triple|dual/i.test(l)) return 'auto-switching';
+  let fov = 0;
+  for (const k in FOVS) if (l && k.startsWith(l + '@')) {   // across the long side (FOV is across the width, maybe portrait)
+    const [w, h] = k.slice(l.length + 1).split('x').map(Number), t = Math.tan(FOVS[k] * Math.PI / 360);
+    fov = Math.max(fov, 360 / Math.PI * Math.atan(h > w ? t * h / w : t));
+  }
+  if (fov) return `${fov > 85 ? 'wide' : fov < 45 ? 'tele' : 'standard'} (${Math.round(fov)}°)`;
+  if (/^(back|front) camera$/i.test(l.trim())) return 'standard';
+  return n === 0 ? 'main' : `lens ${n + 1}`;
+}
+let cams = [];
 async function listCameras(current) {
   try {
-    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
+      .map(d => ({id: d.deviceId, label: d.label, facing: camFacing(d)}));
+    const cur = cams.find(c => c.id === current);
+    if (cur && cur.facing) facing = cur.facing;
+    const side = $('camside'), sides = new Set(cams.map(c => c.facing));
+    side.innerHTML = '';
+    for (const [v, t] of [['environment', 'back'], ['user', 'front']])
+      if (sides.has(v) || v === facing) { const o = document.createElement('option'); o.value = v; o.textContent = t; side.appendChild(o); }
+    side.value = facing;
+    side.style.display = side.options.length > 1 ? '' : 'none';
     const sel = $('camdev'); sel.innerHTML = '';
-    devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `camera ${i + 1}`; sel.appendChild(o); });
-    sel.value = current || '';
+    const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+    add('', 'auto');
+    const mine = cams.filter(c => c.facing === facing || !c.facing), used = {};
+    mine.forEach((c, n) => {
+      let t = lensName(c, n);
+      used[t] = (used[t] || 0) + 1;
+      if (used[t] > 1) t += ' ' + used[t];
+      add(c.id, t);
+    });
+    sel.value = S.camdev && cur ? current : '';
+    sel.title = cur ? `${cur.label}` : '';
+    $('camdevL').style.display = mine.length > 1 ? '' : 'none';
   } catch (e) {}
 }
 async function startCamera() {
@@ -134,7 +182,7 @@ function openFile(f) {
   else { video.srcObject = null; video.src = url; video.play().then(() => useSource(video)).catch(e => $('err').textContent = e.message); }
 }
 $('go').onclick = startCamera;
-$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; S.camdev = ''; save('laserMirrors.settings', S); startCamera(); };
+$('camside').onchange = () => { facing = $('camside').value; S.camdev = ''; save('laserMirrors.settings', S); startCamera(); };
 $('camdev').onchange = () => { S.camdev = $('camdev').value; save('laserMirrors.settings', S); startCamera(); };
 $('goFile').onclick = $('openFile').onclick = () => $('file').click();
 $('file').onchange = e => openFile(e.target.files[0]);
