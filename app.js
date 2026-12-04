@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v7 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v9 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -366,7 +366,11 @@ function cubeFromTag(d, prevX, cam) {
     k = 0; X = n;
     if (prevX) for (let i = 1; i < 4; i++) { const Xi = rotAbout(n, U, -i * Math.PI / 2); if (dot(Xi, prevX) > dot(X, prevX)) { X = Xi; k = i; } }
   }
-  return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
+  // Weight: a tag seen at a steep angle is squeezed to a few pixels across, so its corners, and with
+  // them its heading and the cube centre it gives, are much less certain. It counts with the square of
+  // the cosine of its viewing angle; otherwise a face just turning into view pulls the cube aside.
+  const cv = Math.max(0.05, -dot(n, norm(t)));
+  return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: cv * cv};
 }
 
 // How far a tag's corners are from a true 30 mm square at the tag's fitted pose, relative to its
@@ -850,7 +854,9 @@ function traceBeams() {
     const paths = [], hits = new Map();   // mirror -> [sum x, sum y, z, count] for a flare per lit mirror
     for (let i = 0; i < nRays; i++) {
       const a = nRays === 1 ? 0 : div * (2 * i / (nRays - 1) - 1);
-      let p = src, z = L.z, d = rot(L.d, Math.cos(a), Math.sin(a)), last = null, key = '';
+      let p = src, z = L.z, d = rot(L.d, Math.cos(a), Math.sin(a)), last = null, key = '', pA = 0.004;
+      // pA/pB: how far a ray's ends are drawn towards the camera, so a disc does not hide light on its lit side;
+      // on a disc seen from behind they are pushed back instead, or the rays would show through it
       const path = [];
       for (let bounce = 0; bounce < 30; bounce++) {
         let best = null;
@@ -868,12 +874,14 @@ function traceBeams() {
         if (!best || hous) {
           const l = best ? best.t : S.maxLen;
           key += hous ? '|h' + hous.id : '|end';
-          path.push({A: p, B: [p[0] + d[0] * l, p[1] + d[1] * l], za: z, zb: z, fade: !best, key});
+          path.push({A: p, B: [p[0] + d[0] * l, p[1] + d[1] * l], za: z, zb: z, fade: !best, key, pa: pA, pb: 0.004});
           break;
         }
         const m = best.m;
         key += '|m' + m.id;
-        path.push({A: p, B: best.q, za: z, zb: m.z, key});
+        const pB = seen(to3(best.q, m.z), m, d2(d, m.N) < 0 ? 1 : -1) ? 0.004 : -0.003;
+        path.push({A: p, B: best.q, za: z, zb: m.z, key, pa: pA, pb: pB});
+        pA = pB;
         if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
         const hm = hits.get(m) || [0, 0, m.z, 0, d2(d, m.N) < 0 ? 1 : -1]; hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
         const k = 2 * d2(d, best.n);
@@ -890,7 +898,7 @@ function traceBeams() {
       let u = 0;
       for (const g of path) {
         const l = Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
-        segs.push({A: to3(g.A, g.za), B: to3(g.B, g.zb), u0: u, u1: u + l, fade: !!g.fade, w: S.rayD / S.beamD, a: g.stray ? rayA * 0.6 : rayA});
+        segs.push({A: to3(g.A, g.za), B: to3(g.B, g.zb), u0: u, u1: u + l, fade: !!g.fade, w: S.rayD / S.beamD, a: g.stray ? rayA * 0.6 : rayA, pa: g.pa, pb: g.pb});
         u += l;
       }
     }
@@ -903,7 +911,7 @@ function traceBeams() {
         const g = P[k], h = Q[k];
         if (g.key !== h.key) break;   // the two rays parted ways (one passed a mirror's edge): no light between them
         const fade = g.fade || h.fade;
-        const quad = (A1, A2, B1, B2, za, zb, fa, fb) => {
+        const quad = (A1, A2, B1, B2, za, zb, fa, fb, qa1 = 0.003, qa2 = 0.003, qb1 = 0.003, qb2 = 0.003) => {
           // split where the two rays cross (a focus between the mirrors)
           const r = [B1[0] - A1[0], B1[1] - A1[1]], q = [B2[0] - A2[0], B2[1] - A2[1]], den = r[0] * q[1] - r[1] * q[0];
           const w0 = [A2[0] - A1[0], A2[1] - A1[1]];
@@ -911,20 +919,20 @@ function traceBeams() {
           const va = Math.hypot(w0[0], w0[1]), vb = Math.hypot(B2[0] - B1[0], B2[1] - B1[1]);
           if (t > 0.001 && t < 0.999 && uu > 0.001 && uu < 0.999) {
             const X = [A1[0] + r[0] * t, A1[1] + r[1] * t], zx = za + (zb - za) * t, fx = fa + (fb - fa) * t;
-            sheets.push([to3(A1, za), to3(A2, za), to3(X, zx), dens(va) * fa, dens(va) * fa, 3 * fx]);
-            sheets.push([to3(X, zx), to3(B1, zb), to3(B2, zb), 3 * fx, dens(vb) * fb, dens(vb) * fb]);
+            sheets.push([to3(A1, za), to3(A2, za), to3(X, zx), dens(va) * fa, dens(va) * fa, 3 * fx, qa1, qa2, 0.003]);
+            sheets.push([to3(X, zx), to3(B1, zb), to3(B2, zb), 3 * fx, dens(vb) * fb, dens(vb) * fb, 0.003, qb1, qb2]);
           } else {
-            sheets.push([to3(A1, za), to3(A2, za), to3(B2, zb), dens(va) * fa, dens(va) * fa, dens(vb) * fb]);
-            sheets.push([to3(A1, za), to3(B2, zb), to3(B1, zb), dens(va) * fa, dens(vb) * fb, dens(vb) * fb]);
+            sheets.push([to3(A1, za), to3(A2, za), to3(B2, zb), dens(va) * fa, dens(va) * fa, dens(vb) * fb, qa1, qa2, qb2]);
+            sheets.push([to3(A1, za), to3(B2, zb), to3(B1, zb), dens(va) * fa, dens(vb) * fb, dens(vb) * fb, qa1, qb2, qb1]);
           }
         };
         if (fade) {   // the open end: split into steps so the crossing test and the fade both hold
           const n = 12;
           for (let j = 0; j < n; j++) {
             const f0 = j / n, f1 = (j + 1) / n, at = (g, f) => [g.A[0] + (g.B[0] - g.A[0]) * f, g.A[1] + (g.B[1] - g.A[1]) * f];
-            quad(at(g, f0), at(h, f0), at(g, f1), at(h, f1), g.za, g.za, 1 - f0, 1 - f1);
+            quad(at(g, f0), at(h, f0), at(g, f1), at(h, f1), g.za, g.za, 1 - f0, 1 - f1, j ? 0.003 : g.pa, j ? 0.003 : h.pa);
           }
-        } else quad(g.A, h.A, g.B, h.B, g.za, g.zb, 1, 1);
+        } else quad(g.A, h.A, g.B, h.B, g.za, g.zb, 1, 1, g.pa, h.pa, g.pb, h.pb);
       }
     }
   }
@@ -1052,15 +1060,15 @@ function beamGeometry(segs, flares, sheets) {
     const D = sub(B, A);
     const w = W * (g.w || 1), ia = g.a === undefined ? 1 : g.a;
     const sA = mul(norm(cross(D, A)), w), sB = mul(norm(cross(D, B)), w);
-    const pa = pull(A, 0.004), pb = pull(B, 0.004);
+    const pa = pull(A, g.pa === undefined ? 0.004 : g.pa), pb = pull(B, g.pb === undefined ? 0.004 : g.pb);
     const a0 = [-1, g.u0, 0, ia], a1 = [1, g.u0, 0, ia], b0 = [-1, g.u1, 0, g.fade ? 0 : ia], b1 = [1, g.u1, 0, g.fade ? 0 : ia];
     const v = [[sub(pa, sA), a0], [add(pa, sA), a1], [add(pb, sB), b1], [sub(pb, sB), b0]];
     for (const i of [0, 1, 2, 0, 2, 3]) vtx(v[i][0], v[i][1]);
   }
-  for (const [A, B, C, ia, ib, ic] of sheets || []) {   // the light sheet between neighbouring rays
+  for (const [A, B, C, ia, ib, ic, qa = 0.003, qb = 0.003, qc = 0.003] of sheets || []) {   // the light sheet between neighbouring rays
     if (A[2] < 0.03 || B[2] < 0.03 || C[2] < 0.03) continue;
     const k = S.sheet;
-    vtx(pull(A, 0.003), [0, 0, 2, ia * k]); vtx(pull(B, 0.003), [0, 0, 2, ib * k]); vtx(pull(C, 0.003), [0, 0, 2, ic * k]);
+    vtx(pull(A, qa), [0, 0, 2, ia * k]); vtx(pull(B, qb), [0, 0, 2, ib * k]); vtx(pull(C, qc), [0, 0, 2, ic * k]);
   }
   for (const fl of flares) {
     const P = pull(fl.P, 0.012), s = W * fl.s * 1.6;

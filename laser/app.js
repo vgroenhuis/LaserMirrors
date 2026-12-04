@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'v26 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v28 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -366,7 +366,11 @@ function cubeFromTag(d, prevX, cam) {
     k = 0; X = n;
     if (prevX) for (let i = 1; i < 4; i++) { const Xi = rotAbout(n, U, -i * Math.PI / 2); if (dot(Xi, prevX) > dot(X, prevX)) { X = Xi; k = i; } }
   }
-  return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
+  // Weight: a tag seen at a steep angle is squeezed to a few pixels across, so its corners, and with
+  // them its heading and the cube centre it gives, are much less certain. It counts with the square of
+  // the cosine of its viewing angle; otherwise a face just turning into view pulls the cube aside.
+  const cv = Math.max(0.05, -dot(n, norm(t)));
+  return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: cv * cv};
 }
 
 // How far a tag's corners are from a true 30 mm square at the tag's fitted pose, relative to its
@@ -800,7 +804,7 @@ function traceBeams() {
   const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
   const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
   for (const L of lasers) {
-    let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0;
+    let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0, pA = 0.004;   // pA: see pB below
     flares.push({P: to3(p, z), s: 0.6, a: 1, top: true});
     for (let bounce = 0; bounce < 30; bounce++) {
       // Mirror snap: tag poses are a few mm / degrees off, so a beam that runs just past a disc is
@@ -843,12 +847,12 @@ function traceBeams() {
       }
       if (!best) {
         const q = [p[0] + d[0] * S.maxLen, p[1] + d[1] * S.maxLen];
-        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + S.maxLen, fade: true});
+        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + S.maxLen, fade: true, pa: pA});
         break;
       }
       if (best.housing) {
         const q = [p[0] + d[0] * best.t, p[1] + d[1] * best.t];
-        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + best.t});
+        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + best.t, pa: pA});
         flares.push({P: to3(q, z), s: 0.8, a: 0.7});
         break;
       }
@@ -856,7 +860,11 @@ function traceBeams() {
       const s = Math.max(-lim, Math.min(lim, best.s));   // snap a near miss onto the disc
       const q = [m.p[0] + m.T[0] * s, m.p[1] + m.T[1] * s];
       let di = [q[0] - p[0], q[1] - p[1]]; const dl = Math.hypot(di[0], di[1]); di = [di[0] / dl, di[1] / dl];
-      segs.push({A: to3(p, z), B: to3(q, m.z), u0: u, u1: u + dl});
+      // the beam's end is drawn a little towards the camera, so the disc does not hide it on its lit side;
+      // on a disc seen from behind it is pushed back instead, or the beam would show through the disc
+      const pB = seen(to3(q, m.z), m, d2(di, m.N) < 0 ? 1 : -1) ? 0.004 : -0.003;
+      segs.push({A: to3(p, z), B: to3(q, m.z), u0: u, u1: u + dl, pa: pA, pb: pB});
+      pA = pB;
       u += dl;
       const front = d2(di, m.N) < 0;
       if (m.cfg.oneSide && !front) { if (seen(to3(q, m.z), m, -1)) flares.push({P: to3(q, m.z), s: 0.9, a: 0.6}); break; }
@@ -986,7 +994,7 @@ function beamGeometry(segs, flares) {
     if (A[2] < 0.03 && B[2] < 0.03) continue;
     const D = sub(B, A);
     const sA = mul(norm(cross(D, A)), W), sB = mul(norm(cross(D, B)), W);
-    const pa = pull(A, 0.004), pb = pull(B, 0.004);
+    const pa = pull(A, g.pa === undefined ? 0.004 : g.pa), pb = pull(B, g.pb === undefined ? 0.004 : g.pb);
     const a0 = [-1, g.u0, 0, 1], a1 = [1, g.u0, 0, 1], b0 = [-1, g.u1, 0, g.fade ? 0 : 1], b1 = [1, g.u1, 0, g.fade ? 0 : 1];
     const v = [[sub(pa, sA), a0], [add(pa, sA), a1], [add(pb, sB), b1], [sub(pb, sB), b0]];
     for (const i of [0, 1, 2, 0, 2, 3]) vtx(v[i][0], v[i][1]);
