@@ -27,7 +27,7 @@
   #start .btns{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
   a.home{color:#b9a0ff;text-decoration:none}
   a.home:hover{text-decoration:underline}
-  #start a.home{position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
+  #start a.home:not(.alt){position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
   #cubeCfg{position:fixed;right:12px;top:40px;background:#140a20ee;border:1px solid #7a4ac0;border-radius:10px;padding:10px 14px;display:none;flex-direction:column;gap:8px;min-width:200px}
   #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
   #cubeCfg .seg{display:flex;gap:4px}
@@ -106,12 +106,12 @@
   <p>Like the mirrors in an EUV lithography machine: a diverging source and curved mirrors of different focal lengths. Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm): cube #0 is the source, the others carry mirrors. Rearrange them to shape the beam: focus it, spread it, fold it.</p>
   <div class="btns"><button id="go">Start camera</button><button id="goFile">Open video/photo</button></div>
   <div id="ver" class="hint"></div>
-  <a class="home" href="../">Laser version (straight beam, flat mirrors)</a>
+  <a class="home alt" href="../">Laser version (straight beam, flat mirrors)</a>
   <div id="err" style="color:#f88;max-width:80%"></div>
 </div>
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="../apriltag_wasm.js"></script>
-<script src="app.js?v=1"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

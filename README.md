@@ -41,7 +41,7 @@ A variant modelled on the mirrors of an EUV lithography machine: cube #0 is a di
 
 ## Version
 
-The version (e.g. `v21 (2026-12-04)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `v22 (2026-12-04)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

@@ -27,7 +27,7 @@
   #start .btns{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
   a.home{color:#b9a0ff;text-decoration:none}
   a.home:hover{text-decoration:underline}
-  #start a.home{position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
+  #start a.home:not(.alt){position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
   #cubeCfg{position:fixed;right:12px;top:40px;background:#140a20ee;border:1px solid #7a4ac0;border-radius:10px;padding:10px 14px;display:none;flex-direction:column;gap:8px;min-width:200px}
   #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
   #cubeCfg .seg{display:flex;gap:4px}
@@ -98,12 +98,12 @@
   <p>Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm) carrying a laser holder or a mirror holder. The laser's path is traced over the mirrors and drawn as a glowing beam.</p>
   <div class="btns"><button id="go">Start camera</button><button id="goFile">Open video/photo</button></div>
   <div id="ver" class="hint"></div>
-  <a class="home" href="euv/">EUV version: diverging source, curved mirrors</a>
+  <a class="home alt" href="euv/">EUV version: diverging source, curved mirrors</a>
   <div id="err" style="color:#f88;max-width:80%"></div>
 </div>
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=21"></script>
+<script src="app.js?v=22"></script>
 </body>
 </html>
