@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Laser Mirrors AR</title>
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font:14px system-ui,sans-serif;overflow:hidden}
+  #stage{position:fixed;inset:0}
+  /* Both canvases have the source's size; object-fit keeps them exactly on top of each other. */
+  #stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+  #hud{position:fixed;left:0;right:0;top:0;padding:6px 12px;background:#0008;font-family:ui-monospace,monospace;font-size:12px;white-space:pre-wrap;pointer-events:none}
+  #bar{position:fixed;left:0;right:0;bottom:0;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:#000b;max-height:70vh;overflow:auto}
+  #bar .row,#panel{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
+  #panel{margin-top:8px}
+  #bar.collapsed #panel{display:none}
+  #bar.collapsed{right:auto;left:calc(8px + env(safe-area-inset-left));bottom:calc(8px + env(safe-area-inset-bottom));padding:6px 10px;border-radius:10px}
+  label{display:flex;gap:6px;align-items:center}
+  label.off{opacity:.5}
+  input[type=range]{width:110px}
+  button,select{font:inherit;padding:5px 10px}
+  #start{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(#2a0d45,#000 70%);flex-direction:column;gap:14px;text-align:center;padding:20px}
+  #start h1{margin:0;font-size:28px;letter-spacing:.02em;color:#e9d4ff;text-shadow:0 0 18px #a040ff}
+  #start p{max-width:560px;color:#cbb8e0;margin:0}
+  #start button{font-size:19px;padding:12px 26px}
+  #start .btns{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+  a.home{color:#b9a0ff;text-decoration:none}
+  a.home:hover{text-decoration:underline}
+  #start a.home:not(.alt){position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
+  #cubeCfg{position:fixed;right:12px;top:40px;background:#140a20ee;border:1px solid #7a4ac0;border-radius:10px;padding:10px 14px;display:none;flex-direction:column;gap:8px;min-width:200px}
+  #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
+  #cubeCfg .seg{display:flex;gap:4px}
+  #cubeCfg .seg button.on{background:#8a4cff;color:#fff;border-color:#8a4cff}
+  #rec.on{background:#c0203a;color:#fff;border-color:#c0203a}
+  #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+  #flash.on{animation:flash .35s ease-out}
+  @keyframes flash{from{opacity:.6}to{opacity:0}}
+  .hint{color:#bbb;font-size:12px;max-width:240px}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="gl"></canvas><canvas id="ov"></canvas></div>
+<video id="cam" playsinline muted loop style="display:none"></video>
+<div id="flash"></div>
+<div id="hud">Loading detector...</div>
+
+<div id="cubeCfg">
+  <h3 id="ccTitle">Cube</h3>
+  <div class="seg" id="ccRole"><button data-r="laser">Laser</button><button data-r="mirror">Mirror</button><button data-r="none">Ignore</button></div>
+  <button id="ccTurn">Turn tile 90&deg;</button>
+  <label id="ccSideL"><input type="checkbox" id="ccSide"> reflects on one side only</label>
+  <div class="hint" id="ccHint"></div>
+  <button id="ccClose">Close</button>
+</div>
+
+<div id="bar">
+ <div class="row">
+  <button id="panelBtn">Settings &#9662;</button>
+  <label id="fsLabel"><input id="fs" type="checkbox"> fullscreen</label>
+  <button id="shot" title="Download a picture of the current scene">&#128247; Save picture</button>
+  <button id="rec" title="Record a clip of up to 5 seconds (video, beam and overlay) and download it">&#9210; Record clip</button>
+  <button id="reset" title="Forget all cubes and the table orientation">Reset</button>
+  <button id="calib" title="Find the camera's field of view from cubes showing two side faces">Calibrate FOV</button>
+  <span id="calibMsg" class="hint" style="max-width:none"></span>
+ </div>
+ <div id="panel">
+  <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
+  <a class="home" href="../">EUV version</a>
+  <label title="Fit the field of view whenever a cube shows two side faces"><input id="autoFov" type="checkbox"> auto FOV</label>
+  <label>Camera FOV <input id="fov" type="range" min="35" max="110" step="1"> <span data-for="fov"></span>&deg;</label>
+  <label>Beam width <input id="beamD" type="range" min="2" max="30" step="1"> <span data-for="beamD"></span> mm</label>
+  <label>Glow <input id="gain" type="range" min="0.2" max="2.5" step="0.05"> <span data-for="gain"></span></label>
+  <label>Darken video <input id="darken" type="range" min="0" max="85" step="1"> <span data-for="darken"></span>%</label>
+  <label>Beam height <input id="beamH" type="number" step="0.1" style="width:4.5em"> mm above cube top</label>
+  <label>Keep hidden cubes <input id="hold" type="number" min="0" step="1" style="width:4em"> s</label>
+  <label title="A beam that misses a mirror disc by up to this much is bent onto it">Mirror snap <input id="snap" type="range" min="0" max="25" step="1"> <span data-for="snap"></span> mm</label>
+  <label title="Extra snap that grows with the distance to the mirror: a beam whose direction is off by up to this angle is bent onto the disc">+ <input id="snapA" type="range" min="0" max="8" step="0.5"> <span data-for="snapA"></span>&deg;</label>
+  <label>Beam length <input id="maxLen" type="number" min="0.2" step="0.1" style="width:4em"> m</label>
+  <label>Min margin <input id="margin" type="range" min="0" max="100" step="1"> <span data-for="margin"></span></label>
+  <label>Confirm frames <input id="confirm" type="number" min="1" max="20" style="width:3em"></label>
+  <label><input id="turned" type="checkbox"> side tags turned</label>
+  <label title="Heading from the tags' horizontal edges instead of their pose (better for tags seen face-on)"><input id="edgeYaw" type="checkbox"> heading from tag edges</label>
+  <label title="All cubes stand on one flat table: they are drawn and traced at one common height"><input id="flat" type="checkbox"> flat table</label>
+  <label><input id="tags" type="checkbox"> show tags &amp; cubes</label>
+  <label title="Also draw tag detections that were rejected (false positives, weak or tilted tags), in red"><input id="rejected" type="checkbox"> show rejected tags</label>
+  <label>Resolution <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
+  <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
+  <label title="Which camera: back or front, and the lens on that side (named once its field of view is known)">Camera <select id="camside"><option value="environment">back</option><option value="user">front</option></select> <span id="camdevL" style="display:contents"><select id="camdev"><option value="">auto</option></select></span></label>
+  <button id="openFile">Open video/photo</button>
+  <span class="hint">Tap a cube to set its role and how its tile is turned.</span>
+ </div>
+</div>
+
+<div id="start">
+  <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
+  <h1>Laser Mirrors AR</h1>
+  <p>Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm) carrying a laser holder or a mirror holder. The laser's path is traced over the mirrors and drawn as a glowing beam.</p>
+  <div class="btns"><button id="go">Start camera</button><button id="goFile">Open video/photo</button></div>
+  <div id="ver" class="hint"></div>
+  <a class="home alt" href="../">EUV version: diverging source, curved mirrors</a>
+  <div id="err" style="color:#f88;max-width:80%"></div>
+</div>
+<input type="file" id="file" accept="video/*,image/*" style="display:none">
+
+<script src="../apriltag_wasm.js"></script>
+<script src="app.js?v=24"></script>
+</body>
+</html>

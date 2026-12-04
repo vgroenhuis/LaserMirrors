@@ -16,16 +16,16 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v4 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'v24 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
-const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, sheet: 0.35, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
+const DEFAULTS = {fov: 65, beamD: 9, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
   margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: true, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-const S = load('euvMirrors.settings', DEFAULTS);
-const CFG = load('euvMirrors.cubes', load('laserMirrors.cubes', {}));   // starts from the laser app's cube setup (roles, turns)   // id -> {role: 'laser'|'mirror'|'none', turn: 0..3, oneSide}
+const S = load('laserMirrors.settings', DEFAULTS);
+const CFG = load('laserMirrors.cubes', {});   // id -> {role: 'laser'|'mirror'|'none', turn: 0..3, oneSide}
 const cubeCfg = id => CFG[id] || {role: id === 0 ? 'laser' : 'mirror', turn: 0, oneSide: id !== 0};
 
 for (const k of Object.keys(DEFAULTS)) {
@@ -36,7 +36,7 @@ for (const k of Object.keys(DEFAULTS)) {
   el.addEventListener('input', () => {
     S[k] = el.type === 'checkbox' ? el.checked : (el.tagName === 'SELECT' ? el.value : parseFloat(el.value));
     if (!Number.isFinite(S[k]) && el.type !== 'checkbox' && el.tagName !== 'SELECT') S[k] = DEFAULTS[k];
-    show(); save('euvMirrors.settings', S);
+    show(); save('laserMirrors.settings', S);
     if (k === 'camres' && stream) startCamera();
   });
 }
@@ -91,7 +91,7 @@ const FOVS = load('laserMirrors.fovs', {});
 let camKey = null;
 function setFov(v, persist) {
   S.fov = Math.round(v * 10) / 10; $('fov').value = S.fov;
-  document.querySelector('[data-for="fov"]').textContent = S.fov; save('euvMirrors.settings', S);
+  document.querySelector('[data-for="fov"]').textContent = S.fov; save('laserMirrors.settings', S);
   if (persist && camKey) {
     FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS);
     if (stream) listCameras(stream.getVideoTracks()[0].getSettings().deviceId);   // lens names follow the fitted FOV
@@ -159,7 +159,7 @@ async function startCamera() {
     try { stream = await navigator.mediaDevices.getUserMedia({video: {...which, width: {ideal: w}, height: {ideal: h}}, audio: false}); }
     catch (e) {
       if (!S.camdev) throw e;
-      S.camdev = ''; save('euvMirrors.settings', S);   // that camera is gone: the default one
+      S.camdev = ''; save('laserMirrors.settings', S);   // that camera is gone: the default one
       stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing, width: {ideal: w}, height: {ideal: h}}, audio: false});
     }
     const track = stream.getVideoTracks()[0], st = track.getSettings();
@@ -182,8 +182,8 @@ function openFile(f) {
   else { video.srcObject = null; video.src = url; video.play().then(() => useSource(video)).catch(e => $('err').textContent = e.message); }
 }
 $('go').onclick = startCamera;
-$('camside').onchange = () => { facing = $('camside').value; S.camdev = ''; save('euvMirrors.settings', S); startCamera(); };
-$('camdev').onchange = () => { S.camdev = $('camdev').value; save('euvMirrors.settings', S); startCamera(); };
+$('camside').onchange = () => { facing = $('camside').value; S.camdev = ''; save('laserMirrors.settings', S); startCamera(); };
+$('camdev').onchange = () => { S.camdev = $('camdev').value; save('laserMirrors.settings', S); startCamera(); };
 $('goFile').onclick = $('openFile').onclick = () => $('file').click();
 $('file').onchange = e => openFile(e.target.files[0]);
 // ?src=<url of a photo or video> (testing)
@@ -772,13 +772,6 @@ $('calib').onclick = () => {
 
 // ---------- laser path ----------
 // Traced in the table plane (basis E1, E2 with U up), each element at its own height.
-// Curved mirrors: each mirror cube carries a spherical mirror of focal length f (mm; > 0 concave,
-// < 0 convex, 0 flat), radius of curvature 2f, its centre of curvature on the reflecting side.
-// The source sends a fan of rays (Divergence, half angle) in the table plane; each ray is traced
-// on its own, reflecting off the spherical surface at its own hit point (see traceBeams).
-const F_DEFAULT = {1: 100, 2: 50, 3: 150, 4: -100, 5: 75, 6: 200, 7: -50, 8: 120, 9: 60};
-const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
-const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${f}` : `f −${-f}`;
 function traceBeams() {
   const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
   const to2 = v => [dot(v, E1), dot(v, E2)];
@@ -793,9 +786,6 @@ function traceBeams() {
     if (cfg.role === 'mirror') {
       const a = a0 - Math.PI / 4 + cfg.turn * Math.PI / 2;
       el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
-      const f = focal(id, cfg) / 1000;
-      el.R = Math.abs(f) > 1e-4 ? 2 * f : 0;
-      if (el.R) el.C = [el.p[0] + el.N[0] * el.R, el.p[1] + el.N[1] * el.R];
       mirrors.push(el);
     } else if (cfg.role === 'laser') {
       const a = a0 + cfg.turn * Math.PI / 2;
@@ -804,125 +794,76 @@ function traceBeams() {
     }
   }
   const d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
-  const unit = a => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
-  const rot = (v, c, s) => [v[0] * c - v[1] * s, v[0] * s + v[1] * c];
-  // The point of a mirror's surface at tangential offset s, and the surface normal there (towards the reflecting side).
-  const surf = (m, s) => {
-    if (!m.R) return {q: [m.p[0] + m.T[0] * s, m.p[1] + m.T[1] * s], n: m.N};
-    const sg = Math.sign(m.R), h = Math.sqrt(Math.max(0, m.R * m.R - s * s));
-    const q = [m.C[0] + m.T[0] * s - m.N[0] * sg * h, m.C[1] + m.T[1] * s - m.N[1] * sg * h];
-    return {q, n: unit([sg * (m.C[0] - q[0]), sg * (m.C[1] - q[1])])};
-  };
-  // A ray against a mirror's surface (the whole sphere, or the plane): hit point, normal, offset s; null if it misses
-  const hitMirror = (p, d, m) => {
-    let t;
-    if (!m.R) {
-      const den = d2(d, m.N); if (Math.abs(den) < 1e-9) return null;
-      t = d2([m.p[0] - p[0], m.p[1] - p[1]], m.N) / den;
-    } else {
-      const w = [p[0] - m.C[0], p[1] - m.C[1]], b = d2(d, w), c = d2(w, w) - m.R * m.R, disc = b * b - c;
-      if (disc < 0) return null;
-      let best = null;   // the intersection on the cap near the vertex, not the far side of the sphere
-      for (const tt of [-b - Math.sqrt(disc), -b + Math.sqrt(disc)]) {
-        if (tt <= 1e-4) continue;
-        const q = [p[0] + d[0] * tt, p[1] + d[1] * tt], e = Math.hypot(q[0] - m.p[0], q[1] - m.p[1]);
-        if (!best || e < best.e) best = {tt, e};
-      }
-      if (!best) return null;
-      t = best.tt;
-    }
-    if (!(t > 1e-4)) return null;
-    const q = [p[0] + d[0] * t, p[1] + d[1] * t], s = d2([q[0] - m.p[0], q[1] - m.p[1]], m.T);
-    return {t, q, s, n: surf(m, s).n};
-  };
-  const segs = [], flares = [], sheets = [];
-  const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
-  const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
+  const segs = [], flares = [];
+  const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
   for (const L of lasers) {
-    // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
-    // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
-    // past the mirror and may meet other mirrors.
-    const src = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT];
-    flares.push({P: to3(src, L.z), s: 0.9, a: 1.2});
-    const paths = [], hits = new Map();   // mirror -> [sum x, sum y, z, count] for a flare per lit mirror
-    for (let i = 0; i < nRays; i++) {
-      const a = nRays === 1 ? 0 : div * (2 * i / (nRays - 1) - 1);
-      let p = src, z = L.z, d = rot(L.d, Math.cos(a), Math.sin(a)), last = null, key = '';
-      const path = [];
-      for (let bounce = 0; bounce < 30; bounce++) {
-        let best = null;
-        for (const m of mirrors) {
-          if (m === last) continue;
-          const h = hitMirror(p, d, m);
-          if (h && Math.abs(h.s) <= R_MIRROR && (!best || h.t < best.t)) best = Object.assign(h, {m});
+    let p = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT], z = L.z, d = L.d, last = null, u = 0;
+    flares.push({P: to3(p, z), s: 0.6, a: 1});
+    for (let bounce = 0; bounce < 30; bounce++) {
+      // Mirror snap: tag poses are a few mm / degrees off, so a beam that runs just past a disc is
+      // bent onto it ("magnetic" mirrors). The allowed miss is the sideways gap between the beam and
+      // the disc's edge: Mirror snap (mm) plus a part that grows with distance (snapA degrees of aim).
+      // A beam that really hits a disc, or misses it by under the fixed mm, wins over one that
+      // only reaches a mirror through the angle part, so a beam running close past one mirror
+      // towards another it hits is not pulled aside.
+      let best = null, bestTier = 9;
+      for (const m of mirrors) {
+        if (m === last) continue;
+        const r = [m.p[0] - p[0], m.p[1] - p[1]];
+        let cand = null;
+        const den = d2(d, m.N);
+        if (Math.abs(den) > 1e-6) {
+          const t = d2(r, m.N) / den, s = d2([p[0] + d[0] * t - m.p[0], p[1] + d[1] * t - m.p[1]], m.T);
+          if (t > 1e-3 && Math.abs(s) <= R_MIRROR) cand = {t, m, s, tier: 0};
         }
-        let hous = null;
-        for (const o of lasers) {
-          if (o === L && bounce === 0) continue;
-          const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
-          if (t > 1e-3 && (!best || t < best.t)) { best = {t}; hous = o; }
-        }
-        if (!best || hous) {
-          const l = best ? best.t : S.maxLen;
-          key += hous ? '|h' + hous.id : '|end';
-          path.push({A: p, B: [p[0] + d[0] * l, p[1] + d[1] * l], za: z, zb: z, fade: !best, key});
-          break;
-        }
-        const m = best.m;
-        key += '|m' + m.id;
-        path.push({A: p, B: best.q, za: z, zb: m.z, key});
-        if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
-        const hm = hits.get(m) || [0, 0, m.z, 0]; hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
-        const k = 2 * d2(d, best.n);
-        d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
-        p = best.q; z = m.z; last = m;
-      }
-      paths.push(path);
-    }
-    for (const [, [x, y, z, n]] of hits) flares.push({P: to3([x / n, y / n], z), s: 1.1, a: 0.7 * Math.min(1, 2 * n / nRays + 0.2)});
-    for (const path of paths) {
-      let u = 0;
-      for (const g of path) {
-        const l = Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
-        segs.push({A: to3(g.A, g.za), B: to3(g.B, g.zb), u0: u, u1: u + l, fade: !!g.fade, w: S.rayD / S.beamD, a: g.stray ? rayA * 0.6 : rayA});
-        u += l;
-      }
-    }
-    // --- the light between neighbouring rays: a sheet, brighter where the fan is narrow (a focus) ---
-    const wRef = 0.1 * 2 * div / Math.max(1, nRays - 1);   // the gap between neighbouring rays 10 cm from the source: brightness 1
-    const dens = w => Math.min(3, wRef / Math.max(w, 1e-6));
-    for (let i = 0; i + 1 < paths.length; i++) {
-      const P = paths[i], Q = paths[i + 1];
-      for (let k = 0; k < Math.min(P.length, Q.length); k++) {
-        const g = P[k], h = Q[k];
-        if (g.key !== h.key) break;   // the two rays parted ways (one passed a mirror's edge): no light between them
-        const fade = g.fade || h.fade;
-        const quad = (A1, A2, B1, B2, za, zb, fa, fb) => {
-          // split where the two rays cross (a focus between the mirrors)
-          const r = [B1[0] - A1[0], B1[1] - A1[1]], q = [B2[0] - A2[0], B2[1] - A2[1]], den = r[0] * q[1] - r[1] * q[0];
-          const w0 = [A2[0] - A1[0], A2[1] - A1[1]];
-          const t = Math.abs(den) > 1e-12 ? (w0[0] * q[1] - w0[1] * q[0]) / den : -1, uu = Math.abs(den) > 1e-12 ? (w0[0] * r[1] - w0[1] * r[0]) / den : -1;
-          const va = Math.hypot(w0[0], w0[1]), vb = Math.hypot(B2[0] - B1[0], B2[1] - B1[1]);
-          if (t > 0.001 && t < 0.999 && uu > 0.001 && uu < 0.999) {
-            const X = [A1[0] + r[0] * t, A1[1] + r[1] * t], zx = za + (zb - za) * t, fx = fa + (fb - fa) * t;
-            sheets.push([to3(A1, za), to3(A2, za), to3(X, zx), dens(va) * fa, dens(va) * fa, 3 * fx]);
-            sheets.push([to3(X, zx), to3(B1, zb), to3(B2, zb), 3 * fx, dens(vb) * fb, dens(vb) * fb]);
-          } else {
-            sheets.push([to3(A1, za), to3(A2, za), to3(B2, zb), dens(va) * fa, dens(va) * fa, dens(vb) * fb]);
-            sheets.push([to3(A1, za), to3(B2, zb), to3(B1, zb), dens(va) * fa, dens(vb) * fb, dens(vb) * fb]);
+        if (!cand) {
+          for (const sg of [-1, 1]) {   // nearest disc edge to the beam
+            const e = [r[0] + m.T[0] * sg * R_MIRROR, r[1] + m.T[1] * sg * R_MIRROR];
+            const te = d2(e, d); if (te <= 1e-3) continue;
+            const miss = Math.abs(d[0] * e[1] - d[1] * e[0]);
+            const tier = miss <= snap ? 1 : miss <= snap + te * snapT ? 2 : 9;
+            if (tier < 9 && (!cand || miss < cand.miss)) cand = {t: te, m, s: sg * R_MIRROR, tier, miss};
           }
-        };
-        if (fade) {   // the open end: split into steps so the crossing test and the fade both hold
-          const n = 12;
-          for (let j = 0; j < n; j++) {
-            const f0 = j / n, f1 = (j + 1) / n, at = (g, f) => [g.A[0] + (g.B[0] - g.A[0]) * f, g.A[1] + (g.B[1] - g.A[1]) * f];
-            quad(at(g, f0), at(h, f0), at(g, f1), at(h, f1), g.za, g.za, 1 - f0, 1 - f1);
+          if (cand && m.cfg.oneSide) {   // never let the magnet steer a beam onto a mirror's back
+            const q = [r[0] + m.T[0] * cand.s, r[1] + m.T[1] * cand.s];
+            if (d2(q, m.N) > 0) cand = null;
           }
-        } else quad(g.A, h.A, g.B, h.B, g.za, g.zb, 1, 1);
+        }
+        if (!cand) continue;
+        const g = cand.tier <= 1 ? 0 : 1;   // hits and mm-snaps compete on distance; angle-snaps only if none
+        if (!best || g < bestTier || (g === bestTier && cand.t < best.t)) { best = cand; bestTier = g; }
       }
+      for (const o of lasers) {   // another laser's housing blocks the beam (about 39 x 24 mm)
+        if (o === L && bounce === 0) continue;
+        const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
+        if (t > 1e-3 && (!best || t < best.t)) best = {t, housing: o};
+      }
+      if (!best) {
+        const q = [p[0] + d[0] * S.maxLen, p[1] + d[1] * S.maxLen];
+        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + S.maxLen, fade: true});
+        break;
+      }
+      if (best.housing) {
+        const q = [p[0] + d[0] * best.t, p[1] + d[1] * best.t];
+        segs.push({A: to3(p, z), B: to3(q, z), u0: u, u1: u + best.t});
+        flares.push({P: to3(q, z), s: 0.8, a: 0.7});
+        break;
+      }
+      const m = best.m, lim = R_MIRROR * 0.85;
+      const s = Math.max(-lim, Math.min(lim, best.s));   // snap a near miss onto the disc
+      const q = [m.p[0] + m.T[0] * s, m.p[1] + m.T[1] * s];
+      let di = [q[0] - p[0], q[1] - p[1]]; const dl = Math.hypot(di[0], di[1]); di = [di[0] / dl, di[1] / dl];
+      segs.push({A: to3(p, z), B: to3(q, m.z), u0: u, u1: u + dl});
+      u += dl;
+      const front = d2(di, m.N) < 0;
+      if (m.cfg.oneSide && !front) { flares.push({P: to3(q, m.z), s: 0.9, a: 0.6}); break; }
+      const k = 2 * d2(di, m.N);
+      d = [di[0] - k * m.N[0], di[1] - k * m.N[1]];
+      p = q; z = m.z; last = m;
+      flares.push({P: to3(q, m.z), s: 1.3, a: 1.2});
     }
   }
-  return {segs, flares, sheets};
+  return {segs, flares};
 }
 // 2D ray against an oriented rectangle (centre c, axis a, half sizes hx, hy); entry distance or -1
 function rayBox(p, d, c, a, hx, hy) {
@@ -965,10 +906,7 @@ if (gl) {
     `in vec4 vA; uniform float uTime, uGain; out vec4 o;
      void main() {
        vec3 c;
-       if (vA.z > 1.5) {            // light sheet: flat purple, brighter where the fan is narrow
-         c = vec3(0.75, 0.35, 1.0)*0.35 + vec3(0.25, 0.2, 0.25)*min(vA.w, 1.0);
-         o = vec4(c*vA.w*uGain, 1.0); return;
-       } else if (vA.z < 0.5) {            // beam: x across (-1..1), y along (m), w intensity
+       if (vA.z < 0.5) {            // beam: x across (-1..1), y along (m), w intensity
          float r = abs(vA.x);
          float core = exp(-pow(r/0.2, 2.0));
          float strands = 0.8 + 0.2*sin(vA.x*48.0 + 2.0*sin(vA.y*25.0 - uTime*2.0));
@@ -1036,7 +974,7 @@ function occluders() {
   return new Float32Array(tri);
 }
 
-function beamGeometry(segs, flares, sheets) {
+function beamGeometry(segs, flares) {
   const out = [], W = S.beamD / 1000 / 0.36;   // half width of the glow; the bright core is about beamD across
   const pull = (P, s) => mul(P, 1 - s / len(P));   // a few mm towards the camera: not hidden by the surface it hits
   const vtx = (P, a) => out.push(P[0], P[1], P[2], a[0], a[1], a[2], a[3]);
@@ -1044,17 +982,11 @@ function beamGeometry(segs, flares, sheets) {
     let A = g.A, B = g.B;
     if (A[2] < 0.03 && B[2] < 0.03) continue;
     const D = sub(B, A);
-    const w = W * (g.w || 1), ia = g.a === undefined ? 1 : g.a;
-    const sA = mul(norm(cross(D, A)), w), sB = mul(norm(cross(D, B)), w);
+    const sA = mul(norm(cross(D, A)), W), sB = mul(norm(cross(D, B)), W);
     const pa = pull(A, 0.004), pb = pull(B, 0.004);
-    const a0 = [-1, g.u0, 0, ia], a1 = [1, g.u0, 0, ia], b0 = [-1, g.u1, 0, g.fade ? 0 : ia], b1 = [1, g.u1, 0, g.fade ? 0 : ia];
+    const a0 = [-1, g.u0, 0, 1], a1 = [1, g.u0, 0, 1], b0 = [-1, g.u1, 0, g.fade ? 0 : 1], b1 = [1, g.u1, 0, g.fade ? 0 : 1];
     const v = [[sub(pa, sA), a0], [add(pa, sA), a1], [add(pb, sB), b1], [sub(pb, sB), b0]];
     for (const i of [0, 1, 2, 0, 2, 3]) vtx(v[i][0], v[i][1]);
-  }
-  for (const [A, B, C, ia, ib, ic] of sheets || []) {   // the light sheet between neighbouring rays
-    if (A[2] < 0.03 || B[2] < 0.03 || C[2] < 0.03) continue;
-    const k = S.sheet;
-    vtx(pull(A, 0.003), [0, 0, 2, ia * k]); vtx(pull(B, 0.003), [0, 0, 2, ib * k]); vtx(pull(C, 0.003), [0, 0, 2, ic * k]);
   }
   for (const fl of flares) {
     const P = pull(fl.P, 0.012), s = W * fl.s * 1.6;
@@ -1086,7 +1018,7 @@ function render(now, DW, DH, beams, upload) {
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
   setK(progBeam);
   gl.uniform1f(progBeam.u.uTime, now / 1000); gl.uniform1f(progBeam.u.uGain, S.gain);
-  const bg = beamGeometry(beams.segs, beams.flares, beams.sheets);
+  const bg = beamGeometry(beams.segs, beams.flares);
   if (bg.length) drawArrays(progBeam, bg, 7, [['aP', 3, 0], ['aA', 4, 3]]);
   gl.depthMask(true); gl.disable(gl.BLEND);
 }
@@ -1118,11 +1050,6 @@ function drawOverlay(DW, DH, now) {
   for (const [id, tr] of tracks) {
     if (!tr.confirmed) continue;
     const hidden = !tr.seenNow, sel = id === selected;
-    const cf = cubeCfg(id);
-    if (cf.role === 'mirror') {   // the mirror's focal length, always: the game is choosing the order
-      const lb = proj(add(tr.c, mul(U, -HALF)));
-      if (lb) { octx.fillStyle = 'rgba(235,210,255,0.85)'; octx.fillText(fLabel(focal(id, cf)), lb[0] - 18, lb[1] + Math.round(DW / 45)); }
-    }
     if (!(S.tags || hidden || sel)) continue;
     octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.4)' : 'rgba(120,230,255,0.45)';
     octx.setLineDash(hidden ? [6, 5] : []); octx.lineWidth = sel ? lw * 2 : lw;
@@ -1165,20 +1092,17 @@ function showCfg() {
   $('ccTitle').textContent = `Cube #${selected}`;
   for (const b of $('ccRole').children) b.classList.toggle('on', b.dataset.r === cfg.role);
   $('ccSide').checked = !!cfg.oneSide;
-  $('ccF').value = String(focal(selected, cfg));
-  $('ccFL').style.display = cfg.role === 'mirror' ? '' : 'none';
   $('ccSideL').style.display = cfg.role === 'mirror' ? '' : 'none';
   $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
-  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan).'
+  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the laser points.'
     : cfg.role === 'mirror' ? (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
   $('cubeCfg').style.display = 'flex';
 }
 function hideCfg() { selected = null; $('cubeCfg').style.display = 'none'; }
-function setCfg(ch) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('euvMirrors.cubes', CFG); showCfg(); }
+function setCfg(ch) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('laserMirrors.cubes', CFG); showCfg(); }
 for (const b of $('ccRole').children) b.onclick = () => setCfg({role: b.dataset.r});
 $('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
 $('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
-$('ccF').onchange = () => setCfg({f: +$('ccF').value});
 $('ccClose').onclick = hideCfg;
 
 // ---------- main loop ----------

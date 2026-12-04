@@ -2,7 +2,12 @@
 
 Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The camera finds the cubes, traces the real laser's path over the mirrors and draws it as a wide, glowing purple beam (inspired by the EUV light path in Veritasium's video on ASML's lithography machine).
 
-**Live page:** https://vgroenhuis.github.io/LaserMirrors/ (needs HTTPS for the camera; works on phones and laptops).
+**Live pages** (need HTTPS for the camera; work on phones and laptops):
+
+- https://vgroenhuis.github.io/LaserMirrors/ - the **EUV version** (default): a diverging source and curved mirrors, see [EUV version](#euv-version). Code in the root (`index.html`, `app.js`).
+- https://vgroenhuis.github.io/LaserMirrors/laser/ - the **laser version**: one straight beam over flat mirrors. Code in `laser/`.
+
+Both share the detector (`apriltag_wasm.js/.wasm`) and everything below, except where the EUV section says otherwise.
 
 ## Hardware
 
@@ -30,7 +35,7 @@ A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidd
 
 ## EUV version
 
-**Live page:** https://vgroenhuis.github.io/LaserMirrors/euv/ (code in `euv/`)
+**Live page:** https://vgroenhuis.github.io/LaserMirrors/ (the old `euv/` address forwards there)
 
 A variant modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging source and every mirror cube carries a (virtual) spherical mirror with its own focal length, so the order of the mirrors shapes the beam - focus it, spread it, collimate it.
 
@@ -41,11 +46,11 @@ A variant modelled on the mirrors of an EUV lithography machine: cube #0 is a di
 
 ## Version
 
-The version (e.g. `v23 (2026-12-04)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v5 (2026-12-04)`, or `v24 (2026-12-04)` for the laser version) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 
 ```
 python -m http.server 8000
 ```
-then open http://localhost:8000 (or `http://localhost:8000/?src=photo.jpg` to test on an image next to the page).
+then open http://localhost:8000 (EUV) or http://localhost:8000/laser/ (or add `?src=photo.jpg` to test on an image next to the page).

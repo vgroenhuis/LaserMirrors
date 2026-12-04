@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Laser Mirrors AR</title>
+<title>EUV Mirrors AR</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
   html,body{margin:0;height:100%;background:#000;color:#fff;font:14px system-ui,sans-serif;overflow:hidden}
@@ -49,6 +49,10 @@
   <h3 id="ccTitle">Cube</h3>
   <div class="seg" id="ccRole"><button data-r="laser">Laser</button><button data-r="mirror">Mirror</button><button data-r="none">Ignore</button></div>
   <button id="ccTurn">Turn tile 90&deg;</button>
+  <label id="ccFL" title="Spherical mirror: concave (positive) focuses, convex (negative) spreads">Focal length <select id="ccF">
+    <option value="25">25 mm (concave)</option><option value="40">40 mm</option><option value="50">50 mm</option><option value="75">75 mm</option>
+    <option value="100">100 mm</option><option value="150">150 mm</option><option value="200">200 mm</option><option value="300">300 mm</option>
+    <option value="0">flat</option><option value="-50">&minus;50 mm (convex)</option><option value="-100">&minus;100 mm</option><option value="-200">&minus;200 mm</option></select></label>
   <label id="ccSideL"><input type="checkbox" id="ccSide"> reflects on one side only</label>
   <div class="hint" id="ccHint"></div>
   <button id="ccClose">Close</button>
@@ -66,16 +70,18 @@
  </div>
  <div id="panel">
   <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
-  <a class="home" href="euv/">EUV version</a>
+  <a class="home" href="laser/">Laser version</a>
   <label title="Fit the field of view whenever a cube shows two side faces"><input id="autoFov" type="checkbox"> auto FOV</label>
   <label>Camera FOV <input id="fov" type="range" min="35" max="110" step="1"> <span data-for="fov"></span>&deg;</label>
-  <label>Beam width <input id="beamD" type="range" min="2" max="30" step="1"> <span data-for="beamD"></span> mm</label>
+  <label title="Half angle of the source's fan of rays">Divergence <input id="div" type="range" min="0" max="20" step="0.5"> <span data-for="div"></span>&deg;</label>
+  <label>Rays <input id="rays" type="range" min="1" max="41" step="2"> <span data-for="rays"></span></label>
+  <label>Ray width <input id="rayD" type="range" min="0.5" max="10" step="0.5"> <span data-for="rayD"></span> mm</label>
+  <label title="Brightness of the light between the rays">Fill <input id="sheet" type="range" min="0" max="1.5" step="0.05"> <span data-for="sheet"></span></label>
+  <label>Flare size <input id="beamD" type="range" min="2" max="30" step="1"> <span data-for="beamD"></span> mm</label>
   <label>Glow <input id="gain" type="range" min="0.2" max="2.5" step="0.05"> <span data-for="gain"></span></label>
   <label>Darken video <input id="darken" type="range" min="0" max="85" step="1"> <span data-for="darken"></span>%</label>
   <label>Beam height <input id="beamH" type="number" step="0.1" style="width:4.5em"> mm above cube top</label>
   <label>Keep hidden cubes <input id="hold" type="number" min="0" step="1" style="width:4em"> s</label>
-  <label title="A beam that misses a mirror disc by up to this much is bent onto it">Mirror snap <input id="snap" type="range" min="0" max="25" step="1"> <span data-for="snap"></span> mm</label>
-  <label title="Extra snap that grows with the distance to the mirror: a beam whose direction is off by up to this angle is bent onto the disc">+ <input id="snapA" type="range" min="0" max="8" step="0.5"> <span data-for="snapA"></span>&deg;</label>
   <label>Beam length <input id="maxLen" type="number" min="0.2" step="0.1" style="width:4em"> m</label>
   <label>Min margin <input id="margin" type="range" min="0" max="100" step="1"> <span data-for="margin"></span></label>
   <label>Confirm frames <input id="confirm" type="number" min="1" max="20" style="width:3em"></label>
@@ -94,16 +100,16 @@
 
 <div id="start">
   <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
-  <h1>Laser Mirrors AR</h1>
-  <p>Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm) carrying a laser holder or a mirror holder. The laser's path is traced over the mirrors and drawn as a glowing beam.</p>
+  <h1>EUV Mirrors AR</h1>
+  <p>Like the mirrors in an EUV lithography machine: a diverging source and curved mirrors of different focal lengths. Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm): cube #0 is the source, the others carry mirrors. Rearrange them to shape the beam: focus it, spread it, fold it.</p>
   <div class="btns"><button id="go">Start camera</button><button id="goFile">Open video/photo</button></div>
   <div id="ver" class="hint"></div>
-  <a class="home alt" href="euv/">EUV version: diverging source, curved mirrors</a>
+  <a class="home alt" href="laser/">Laser version (straight beam, flat mirrors)</a>
   <div id="err" style="color:#f88;max-width:80%"></div>
 </div>
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=23"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>
