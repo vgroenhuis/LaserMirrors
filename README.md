@@ -36,7 +36,7 @@ A variant modelled on the mirrors of an EUV lithography machine: cube #0 is a di
 
 - Tap a mirror cube to pick its *Focal length*: 25-300 mm concave (focusing), flat, or -50 to -200 mm convex (spreading). Defaults differ per cube (#1 100 mm, #2 50, #3 150, #4 -100, ...). The focal length is written under each mirror.
 - *Divergence* is the half angle of the source's fan, *Rays* the number of rays in it, *Ray width* their glow, *Fill* the light between them (brighter where the fan is narrow, so a focus glows).
-- The fan is traced in the table plane, sequentially as in optical design: its middle ray picks the next mirror (with Mirror snap), every ray then meets that mirror's spherical surface at its own point and reflects about the surface normal there. Rays that run past a disc's rim stop (vignetting). The snap turns the whole fan (up to its degrees) and slides the mirror (up to its millimetres) so the fan lands on the disc.
+- The fan is traced in the table plane, every ray on its own: it reflects off the spherical surface of the first disc it meets, at its own hit point. A fan that falls only partly on a mirror splits: part is reflected, the rest runs on past the mirror and may meet other mirrors. There is no mirror snap here (the beam goes exactly where the tag poses say).
 - Settings and cube setups are kept apart from the laser version (it starts from the laser version's cube roles and turns); the camera's field of view is shared.
 
 ## Version

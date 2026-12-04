@@ -82,8 +82,6 @@
   <label>Darken video <input id="darken" type="range" min="0" max="85" step="1"> <span data-for="darken"></span>%</label>
   <label>Beam height <input id="beamH" type="number" step="0.1" style="width:4.5em"> mm above cube top</label>
   <label>Keep hidden cubes <input id="hold" type="number" min="0" step="1" style="width:4em"> s</label>
-  <label title="A beam that misses a mirror disc by up to this much is bent onto it">Mirror snap <input id="snap" type="range" min="0" max="25" step="1"> <span data-for="snap"></span> mm</label>
-  <label title="Extra snap that grows with the distance to the mirror: a beam whose direction is off by up to this angle is bent onto the disc">+ <input id="snapA" type="range" min="0" max="8" step="0.5"> <span data-for="snapA"></span>&deg;</label>
   <label>Beam length <input id="maxLen" type="number" min="0.2" step="0.1" style="width:4em"> m</label>
   <label>Min margin <input id="margin" type="range" min="0" max="100" step="1"> <span data-for="margin"></span></label>
   <label>Confirm frames <input id="confirm" type="number" min="1" max="20" style="width:3em"></label>
@@ -112,6 +110,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="../apriltag_wasm.js"></script>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

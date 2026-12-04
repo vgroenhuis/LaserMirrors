@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v2 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v3 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -766,11 +766,8 @@ $('calib').onclick = () => {
 // Traced in the table plane (basis E1, E2 with U up), each element at its own height.
 // Curved mirrors: each mirror cube carries a spherical mirror of focal length f (mm; > 0 concave,
 // < 0 convex, 0 flat), radius of curvature 2f, its centre of curvature on the reflecting side.
-// The source sends a fan of rays (Divergence, half angle) in the table plane. The centre ray (the
-// chief ray) is traced as in the laser app, with Mirror snap, and fixes which mirrors the bundle
-// meets in which order (a sequential trace, as in optical design); every other ray then meets the
-// same mirrors in turn, at its own point on the curved surface, and stops where it runs past a
-// disc's rim (vignetting).
+// The source sends a fan of rays (Divergence, half angle) in the table plane; each ray is traced
+// on its own, reflecting off the spherical surface at its own hit point (see traceBeams).
 const F_DEFAULT = {1: 100, 2: 50, 3: 150, 4: -100, 5: 75, 6: 200, 7: -50, 8: 120, 9: 60};
 const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
 const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${f}` : `f −${-f}`;
@@ -831,118 +828,50 @@ function traceBeams() {
     return {t, q, s, n: surf(m, s).n};
   };
   const segs = [], flares = [], sheets = [];
-  const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
   const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
   const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
-  const shifted = (m, D) => {   // a mirror slid along its surface by D (the snap)
-    const o = Object.assign({}, m, {p: [m.p[0] + m.T[0] * D, m.p[1] + m.T[1] * D]});
-    if (m.R) o.C = [m.C[0] + m.T[0] * D, m.C[1] + m.T[1] * D];
-    return o;
-  };
   for (const L of lasers) {
-    // The fan is traced leg by leg. Its middle ray chooses the next mirror (Mirror snap as in the
-    // laser app). Snapping slides that mirror sideways, by at most the snap allowance, so the
-    // whole fan lands on the disc if it fits (or its middle, if the fan is wider than the disc):
-    // tag poses are a few mm and degrees off, and a fan hitting a disc's edge would lose half its rays.
+    // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
+    // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
+    // past the mirror and may meet other mirrors.
     const src = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT];
     flares.push({P: to3(src, L.z), s: 0.9, a: 1.2});
-    const rays = [];
+    const paths = [], hits = new Map();   // mirror -> [sum x, sum y, z, count] for a flare per lit mirror
     for (let i = 0; i < nRays; i++) {
       const a = nRays === 1 ? 0 : div * (2 * i / (nRays - 1) - 1);
-      rays.push({p: src, z: L.z, d: rot(L.d, Math.cos(a), Math.sin(a)), alive: true, path: []});
+      let p = src, z = L.z, d = rot(L.d, Math.cos(a), Math.sin(a)), last = null, key = '';
+      const path = [];
+      for (let bounce = 0; bounce < 30; bounce++) {
+        let best = null;
+        for (const m of mirrors) {
+          if (m === last) continue;
+          const h = hitMirror(p, d, m);
+          if (h && Math.abs(h.s) <= R_MIRROR && (!best || h.t < best.t)) best = Object.assign(h, {m});
+        }
+        let hous = null;
+        for (const o of lasers) {
+          if (o === L && bounce === 0) continue;
+          const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
+          if (t > 1e-3 && (!best || t < best.t)) { best = {t}; hous = o; }
+        }
+        if (!best || hous) {
+          const l = best ? best.t : S.maxLen;
+          key += hous ? '|h' + hous.id : '|end';
+          path.push({A: p, B: [p[0] + d[0] * l, p[1] + d[1] * l], za: z, zb: z, fade: !best, key});
+          break;
+        }
+        const m = best.m;
+        key += '|m' + m.id;
+        path.push({A: p, B: best.q, za: z, zb: m.z, key});
+        if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
+        const hm = hits.get(m) || [0, 0, m.z, 0]; hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
+        const k = 2 * d2(d, best.n);
+        d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
+        p = best.q; z = m.z; last = m;
+      }
+      paths.push(path);
     }
-    let last = null;
-    for (let bounce = 0; bounce < 30; bounce++) {
-      const live = rays.filter(r => r.alive);
-      if (!live.length) break;
-      const chief = live[live.length >> 1], p = chief.p, d = chief.d;
-      let best = null, bestTier = 9;
-      for (const m of mirrors) {
-        if (m === last) continue;
-        const r = [m.p[0] - p[0], m.p[1] - p[1]];
-        let cand = null;
-        const h = hitMirror(p, d, m);
-        if (h && Math.abs(h.s) <= R_MIRROR) cand = {t: h.t, m, s: h.s, tier: 0};
-        if (!cand) {
-          for (const sg of [-1, 1]) {   // nearest disc edge to the beam
-            const e = [r[0] + m.T[0] * sg * R_MIRROR, r[1] + m.T[1] * sg * R_MIRROR];
-            const te = d2(e, d); if (te <= 1e-3) continue;
-            const miss = Math.abs(d[0] * e[1] - d[1] * e[0]);
-            const tier = miss <= snap ? 1 : miss <= snap + te * snapT ? 2 : 9;
-            if (tier < 9 && (!cand || miss < cand.miss)) cand = {t: te, m, s: sg * R_MIRROR, tier, miss};
-          }
-          if (cand && m.cfg.oneSide) {   // never let the magnet steer a beam onto a mirror's back
-            const q = [r[0] + m.T[0] * cand.s, r[1] + m.T[1] * cand.s];
-            if (d2(q, m.N) > 0) cand = null;
-          }
-        }
-        if (!cand) continue;
-        const g = cand.tier <= 1 ? 0 : 1;
-        if (!best || g < bestTier || (g === bestTier && cand.t < best.t)) { best = cand; bestTier = g; }
-      }
-      let hous = null;
-      for (const o of lasers) {
-        if (o === L && bounce === 0) continue;
-        const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
-        if (t > 1e-3 && (!best || t < best.t)) { best = null; hous = o; }
-      }
-      if (!best) {   // the open end, or another source's housing
-        for (const r of live) {
-          const t = hous ? rayBox(r.p, r.d, hous.p, hous.d, 0.0195, 0.012) : -1;
-          const l = t > 1e-3 ? t : S.maxLen;
-          r.path.push({A: r.p, B: [r.p[0] + r.d[0] * l, r.p[1] + r.d[1] * l], za: r.z, zb: r.z, fade: !(t > 1e-3)});
-          r.alive = false;
-        }
-        break;
-      }
-      // Where the fan crosses the mirror's plane, and how to move it onto the disc: the angle part of
-      // the snap turns the fan (up to Mirror snap's degrees), the mm part slides the mirror (up to its mm),
-      // so the hit points stay on or near the real disc.
-      const m0 = best.m;
-      const foot = phi => {
-        let lo = Infinity, hi = -Infinity;
-        const c = Math.cos(phi), sn = Math.sin(phi);
-        for (const r of live) {
-          const dd = phi ? rot(r.d, c, sn) : r.d, den = d2(dd, m0.N); if (Math.abs(den) < 1e-6) continue;
-          const t = d2([m0.p[0] - r.p[0], m0.p[1] - r.p[1]], m0.N) / den;
-          const sx = d2([r.p[0] + dd[0] * t - m0.p[0], r.p[1] + dd[1] * t - m0.p[1]], m0.T);
-          lo = Math.min(lo, sx); hi = Math.max(hi, sx);
-        }
-        return [lo, hi];
-      };
-      const room = R_MIRROR * 0.92;
-      const need = ([lo, hi]) => hi - lo > 2 * room ? (hi + lo) / 2 : hi > room ? hi - room : lo < -room ? lo + room : 0;
-      let D = need(foot(0));
-      if (Math.abs(D) > snap && S.snapA > 0) {
-        const f0 = foot(0), f1 = foot(1e-3), rate = ((f1[0] + f1[1]) - (f0[0] + f0[1])) / 2 / 1e-3;
-        if (Math.abs(rate) > 1e-6) {
-          const lim = S.snapA * Math.PI / 180;
-          const phi = Math.max(-lim, Math.min(lim, -(D - Math.sign(D) * snap) / rate));
-          const c = Math.cos(phi), sn = Math.sin(phi);
-          for (const r of live) r.d = rot(r.d, c, sn);
-          D = need(foot(0));
-        }
-      }
-      D = Math.max(-snap, Math.min(snap, D));
-      const m = D ? shifted(m0, D) : m0;
-      let any = false;
-      for (const r of live) {
-        const h = hitMirror(r.p, r.d, m);
-        if (!h || Math.abs(h.s) > R_MIRROR || h.t > 3) {   // runs past the disc: a short fading stub
-          r.path.push({A: r.p, B: [r.p[0] + r.d[0] * 0.06, r.p[1] + r.d[1] * 0.06], za: r.z, zb: r.z, fade: true, stray: true});
-          r.alive = false; continue;
-        }
-        r.path.push({A: r.p, B: h.q, za: r.z, zb: m.z});
-        if (m.cfg.oneSide && d2(r.d, m.N) > 0) { r.alive = false; continue; }   // its back: stops there
-        const k = 2 * d2(r.d, h.n);
-        r.d = [r.d[0] - k * h.n[0], r.d[1] - k * h.n[1]];
-        r.p = h.q; r.z = m.z; any = true;
-        if (r === chief) flares.push({P: to3(h.q, m.z), s: 1.1, a: 0.7});
-      }
-      if (!any) break;
-      last = m0;
-    }
-    const paths = rays.map(r => r.path);
+    for (const [, [x, y, z, n]] of hits) flares.push({P: to3([x / n, y / n], z), s: 1.1, a: 0.7 * Math.min(1, 2 * n / nRays + 0.2)});
     for (const path of paths) {
       let u = 0;
       for (const g of path) {
@@ -958,7 +887,7 @@ function traceBeams() {
       const P = paths[i], Q = paths[i + 1];
       for (let k = 0; k < Math.min(P.length, Q.length); k++) {
         const g = P[k], h = Q[k];
-        if (g.stray || h.stray) break;
+        if (g.key !== h.key) break;   // the two rays parted ways (one passed a mirror's edge): no light between them
         const fade = g.fade || h.fade;
         const quad = (A1, A2, B1, B2, za, zb, fa, fb) => {
           // split where the two rays cross (a focus between the mirrors)
