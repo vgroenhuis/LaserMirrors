@@ -1,0 +1,1273 @@
+'use strict';
+// Laser Mirrors AR: finds AprilTag cubes (tag16h5, 40 mm, one id on all faces, side tags turned
+// a quarter turn per face) in a live camera image, keeps them while their tags are hidden,
+// traces the laser from the laser cube over the mirror cubes and draws it as a glowing beam.
+//
+// Everything is computed in the camera frame (metres; x right, y down, z forward). "Up" is the
+// table's normal, U, learnt from the side tags (their upright axis is accurate). Each cube is
+// its centre c and its +X axis (horizontal); its +Z is U.
+//
+// Geometry (CAD generators, closer.ram.eemcs.utwente.nl): cube 40 mm with a 30 mm black tag
+// square on each face. The laser holder's beam leaves the front face of its housing (19.5 mm from
+// the tile's centre) along the tile's +X, 20 mm above the tile top; a mirror holder keeps a 40 mm
+// disc upright along the tile's diagonal with its centre 20 mm above the tile top. Defaults: the
+// laser points along the cube's +X, a mirror reflects on its side facing (+X +Y)/sqrt(2).
+
+const $ = id => document.getElementById(id);
+const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
+
+const VERSION = 'EUV v1 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+document.getElementById('ver').textContent = VERSION;
+
+// ---------- settings ----------
+const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, sheet: 0.35, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: true, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
+const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const S = load('euvMirrors.settings', DEFAULTS);
+const CFG = load('euvMirrors.cubes', load('laserMirrors.cubes', {}));   // starts from the laser app's cube setup (roles, turns)   // id -> {role: 'laser'|'mirror'|'none', turn: 0..3, oneSide}
+const cubeCfg = id => CFG[id] || {role: id === 0 ? 'laser' : 'mirror', turn: 0, oneSide: id !== 0};
+
+for (const k of Object.keys(DEFAULTS)) {
+  const el = $(k); if (!el) continue;
+  if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k];
+  const show = () => { const sp = document.querySelector(`[data-for="${k}"]`); if (sp) sp.textContent = el.value; };
+  show();
+  el.addEventListener('input', () => {
+    S[k] = el.type === 'checkbox' ? el.checked : (el.tagName === 'SELECT' ? el.value : parseFloat(el.value));
+    if (!Number.isFinite(S[k]) && el.type !== 'checkbox' && el.tagName !== 'SELECT') S[k] = DEFAULTS[k];
+    show(); save('euvMirrors.settings', S);
+    if (k === 'camres' && stream) startCamera();
+  });
+}
+
+// ---------- small vector helpers ----------
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = a => Math.hypot(a[0], a[1], a[2]);
+const norm = a => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const lerp3 = (a, b, t) => add(a, mul(sub(b, a), t));
+const horiz = (v, U) => norm(sub(v, mul(U, dot(v, U))));           // v projected on the table plane
+const rotAbout = (v, U, a) => add(mul(v, Math.cos(a)), mul(cross(U, v), Math.sin(a)));  // v horizontal
+
+// ---------- detector ----------
+let api = null;
+AprilTagWasm().then(M => {
+  api = {M,
+    init: M.cwrap('atagjs_init', 'number', []),
+    opts: M.cwrap('atagjs_set_detector_options', 'number', Array(7).fill('number')),
+    pose: M.cwrap('atagjs_set_pose_info', 'number', Array(4).fill('number')),
+    buf: M.cwrap('atagjs_set_img_buffer', 'number', ['number', 'number', 'number']),
+    size: M.cwrap('atagjs_set_tag_size', null, ['number', 'number']),
+    detect: M.cwrap('atagjs_detect', 'number', [])};
+  api.init();
+  api.opts(1.5, 0.0, 1, 1, 0, 1, 0);   // decimate, sigma, threads, refine edges, max detections, pose, solutions (decimate 1.5: a small tag's thin white border survives; at 2 it lost tags or pulled a corner off)
+  for (let i = 0; i < 30; i++) api.size(i, TAG);
+  $('hud').textContent = 'Detector ready | ' + VERSION;
+  if (pendingSource) { useSource(pendingSource); pendingSource = null; }
+});
+function readDetections() {
+  const p = api.detect();
+  const n = api.M.getValue(p, 'i32');
+  if (!n) return [];
+  const sp = api.M.getValue(p + 4, 'i32');
+  return JSON.parse(new TextDecoder().decode(new Uint8Array(api.M.HEAPU8.buffer, sp, n)));
+}
+
+// ---------- sources: camera, video file, photo ----------
+const video = $('cam');
+let source = null, stream = null, facing = 'environment', pendingSource = null;
+const srcSize = () => source ? (source.videoWidth !== undefined ? [source.videoWidth, source.videoHeight] : [source.naturalWidth, source.naturalHeight]) : [0, 0];
+function useSource(el) {
+  if (!api) { pendingSource = el; return; }
+  source = el; $('start').style.display = 'none'; resetTracking();
+}
+// The field of view is kept per camera and resolution: a phone's lenses differ a lot (main about
+// 65 degrees, ultra-wide over 100), and the browser may pick either one.
+const FOVS = load('laserMirrors.fovs', {});
+let camKey = null;
+function setFov(v, persist) {
+  S.fov = Math.round(v * 10) / 10; $('fov').value = S.fov;
+  document.querySelector('[data-for="fov"]').textContent = S.fov; save('euvMirrors.settings', S);
+  if (persist && camKey) {
+    FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS);
+    if (stream) listCameras(stream.getVideoTracks()[0].getSettings().deviceId);   // lens names follow the fitted FOV
+  }
+}
+$('fov').addEventListener('input', () => { if (camKey) { FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS); } });
+// Cameras are offered as a side (back/front) and a lens on that side. Lenses are named from the
+// browser's label where it says what they are (Safari: "Back Ultra Wide Camera"), otherwise from
+// the field of view fitted for them earlier (Android only says "camera2 2, facing back").
+function camFacing(d) {
+  let f = '';
+  try { f = (d.getCapabilities && d.getCapabilities().facingMode || [])[0] || ''; } catch (e) {}
+  if (f === 'user' || f === 'environment') return f;
+  if (/front|user|selfie|facetime/i.test(d.label)) return 'user';
+  if (/back|rear|environment/i.test(d.label)) return 'environment';
+  return '';
+}
+function lensName(d, n) {
+  const l = d.label || '';
+  if (/ultra ?wide/i.test(l)) return 'wide';
+  if (/tele/i.test(l)) return 'tele';
+  if (/triple|dual/i.test(l)) return 'auto-switching';
+  let fov = 0;
+  for (const k in FOVS) if (l && k.startsWith(l + '@')) {   // across the long side (FOV is across the width, maybe portrait)
+    const [w, h] = k.slice(l.length + 1).split('x').map(Number), t = Math.tan(FOVS[k] * Math.PI / 360);
+    fov = Math.max(fov, 360 / Math.PI * Math.atan(h > w ? t * h / w : t));
+  }
+  if (fov) return `${fov > 85 ? 'wide' : fov < 45 ? 'tele' : 'standard'} (${Math.round(fov)}°)`;
+  if (/^(back|front) camera$/i.test(l.trim())) return 'standard';
+  return n === 0 ? 'main' : `lens ${n + 1}`;
+}
+let cams = [];
+async function listCameras(current) {
+  try {
+    cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
+      .map(d => ({id: d.deviceId, label: d.label, facing: camFacing(d)}));
+    const cur = cams.find(c => c.id === current);
+    if (cur && cur.facing) facing = cur.facing;
+    const side = $('camside'), sides = new Set(cams.map(c => c.facing));
+    side.innerHTML = '';
+    for (const [v, t] of [['environment', 'back'], ['user', 'front']])
+      if (sides.has(v) || v === facing) { const o = document.createElement('option'); o.value = v; o.textContent = t; side.appendChild(o); }
+    side.value = facing;
+    side.style.display = side.options.length > 1 ? '' : 'none';
+    const sel = $('camdev'); sel.innerHTML = '';
+    const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+    add('', 'auto');
+    const mine = cams.filter(c => c.facing === facing || !c.facing), used = {};
+    mine.forEach((c, n) => {
+      let t = lensName(c, n);
+      used[t] = (used[t] || 0) + 1;
+      if (used[t] > 1) t += ' ' + used[t];
+      add(c.id, t);
+    });
+    sel.value = S.camdev && cur ? current : '';
+    sel.title = cur ? `${cur.label}` : '';
+    $('camdevL').style.display = mine.length > 1 ? '' : 'none';
+  } catch (e) {}
+}
+async function startCamera() {
+  try {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    const [w, h] = S.camres.split('x').map(Number);
+    const which = S.camdev ? {deviceId: {exact: S.camdev}} : {facingMode: facing};
+    try { stream = await navigator.mediaDevices.getUserMedia({video: {...which, width: {ideal: w}, height: {ideal: h}}, audio: false}); }
+    catch (e) {
+      if (!S.camdev) throw e;
+      S.camdev = ''; save('euvMirrors.settings', S);   // that camera is gone: the default one
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing, width: {ideal: w}, height: {ideal: h}}, audio: false});
+    }
+    const track = stream.getVideoTracks()[0], st = track.getSettings();
+    camKey = `${track.label || st.deviceId || 'camera'}@${st.width}x${st.height}`;
+    if (FOVS[camKey]) setFov(FOVS[camKey]);
+    autoFov.pairs = []; autoFov.newPairs = 0;
+    listCameras(st.deviceId);
+    video.srcObject = stream; video.src = '';
+    await video.play();
+    useSource(video);
+  } catch (e) {
+    $('err').textContent = 'Camera error: ' + e.message + (location.protocol === 'http:' && location.hostname !== 'localhost' ? ' (the camera needs HTTPS)' : '');
+  }
+}
+function openFile(f) {
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (f.type.startsWith('image/')) { const img = new Image(); img.onload = () => useSource(img); img.src = url; }
+  else { video.srcObject = null; video.src = url; video.play().then(() => useSource(video)).catch(e => $('err').textContent = e.message); }
+}
+$('go').onclick = startCamera;
+$('camside').onchange = () => { facing = $('camside').value; S.camdev = ''; save('euvMirrors.settings', S); startCamera(); };
+$('camdev').onchange = () => { S.camdev = $('camdev').value; save('euvMirrors.settings', S); startCamera(); };
+$('goFile').onclick = $('openFile').onclick = () => $('file').click();
+$('file').onchange = e => openFile(e.target.files[0]);
+// ?src=<url of a photo or video> (testing)
+const qs = new URLSearchParams(location.search).get('src');
+if (qs) {
+  if (/\.(mp4|webm|mov)$/i.test(qs)) { video.src = qs; video.play().then(() => useSource(video)); }
+  else { const img = new Image(); img.onload = () => useSource(img); img.src = qs; }
+}
+
+// ---------- settings panel, fullscreen ----------
+function setPanel(open) {
+  $('bar').classList.toggle('collapsed', !open);
+  $('panelBtn').innerHTML = open ? 'Settings &#9662;' : 'Settings &#9652;';
+  save('laserMirrors.panel', {open});
+}
+setPanel(load('laserMirrors.panel', {open: innerWidth >= 900}).open);
+$('panelBtn').onclick = () => setPanel($('bar').classList.contains('collapsed'));
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) { $('fs').disabled = true; $('fsLabel').classList.add('off'); }
+const syncFs = () => { $('fs').checked = !!fsElement(); };
+$('fs').onchange = () => {
+  const r = document.documentElement;
+  try {
+    if ($('fs').checked) (r.requestFullscreen ? r.requestFullscreen() : r.webkitRequestFullscreen())?.catch?.(syncFs);
+    else if (fsElement()) (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())?.catch?.(syncFs);
+  } catch (e) {}
+  setTimeout(syncFs, 1000);
+};
+['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, syncFs));
+$('reset').onclick = resetTracking;
+
+// ---------- screenshot: the video with beams and overlay, as shown, downloaded as a JPEG ----------
+// Taken right after drawing in the same frame (the WebGL picture is gone once it is on screen).
+let wantShot = false;
+const SHOT_LABEL = '&#128247; Save picture';
+function shotState(text, ms) {
+  const b = $('shot'); b.disabled = !!text && !ms; b.innerHTML = text || SHOT_LABEL;
+  if (ms) setTimeout(() => { b.disabled = false; b.innerHTML = SHOT_LABEL; }, ms);
+}
+$('shot').onclick = () => {
+  if (!source || wantShot) return;
+  wantShot = true; shotState('&#8987; Preparing...');           // right away: encoding takes a moment
+  const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');   // shutter flash
+};
+function saveShot(DW, DH) {
+  const c = document.createElement('canvas'); c.width = DW; c.height = DH;
+  const x = c.getContext('2d'); x.drawImage(glc, 0, 0); x.drawImage(ov, 0, 0);
+  const p = n => String(n).padStart(2, '0'), d = new Date();
+  const name = `laser-mirrors-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`;
+  c.toBlob(b => {
+    if (!b) { shotState('Failed', 1500); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    shotState('&#10003; Saved', 1200);
+  }, 'image/jpeg', 0.92);
+}
+
+// ---------- video clip: the composed picture (video, beams, overlay) recorded for a few seconds ----------
+// Every frame the WebGL picture and the overlay are drawn onto one canvas (right after drawing, as
+// for a picture), whose stream is recorded. Stops by itself after CLIP_S seconds, then downloads.
+const CLIP_S = 5;
+let rec = null;   // {canvas, ctx, mr, chunks, t0, timer}
+const REC_LABEL = '&#9210; Record clip';
+function clipType() {
+  for (const t of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+function startClip() {
+  if (!source || rec) return;
+  const type = clipType();
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { $('rec').innerHTML = 'Not supported'; setTimeout(() => $('rec').innerHTML = REC_LABEL, 2000); return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = glc.width & ~1; canvas.height = glc.height & ~1;   // even sizes for the video encoder
+  const ctx = canvas.getContext('2d');   // filled from the frame loop only: outside it the WebGL canvas reads back empty
+  const pixels = canvas.width * canvas.height;
+  const mr = new MediaRecorder(canvas.captureStream(30), {mimeType: type || undefined, videoBitsPerSecond: Math.min(6e6, Math.max(2e6, pixels * 4))});
+  rec = {canvas, ctx, mr, chunks: [], t0: performance.now()};
+  mr.ondataavailable = e => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+  mr.onstop = () => {
+    const blob = new Blob(rec.chunks, {type: mr.mimeType || type || 'video/webm'});
+    const ext = /mp4/.test(blob.type) ? 'mp4' : 'webm';
+    const p = n => String(n).padStart(2, '0'), d = new Date();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `laser-mirrors-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+    clearInterval(rec.timer); rec = null;
+    $('rec').classList.remove('on'); $('rec').innerHTML = '&#10003; Saved';
+    setTimeout(() => { if (!rec) $('rec').innerHTML = REC_LABEL; }, 1500);
+  };
+  $('rec').classList.add('on');
+  const tick = () => {
+    if (!rec) return;
+    const left = Math.max(0, CLIP_S - (performance.now() - rec.t0) / 1000);
+    $('rec').innerHTML = `&#9209; Stop (${left.toFixed(0)} s)`;
+    if (left <= 0) stopClip();
+  };
+  rec.timer = setInterval(tick, 200); tick();
+}
+function stopClip() {
+  if (!rec) return;
+  clearInterval(rec.timer);
+  if (rec.mr.state === 'inactive') { rec = null; $('rec').classList.remove('on'); $('rec').innerHTML = REC_LABEL; return; }
+  $('rec').innerHTML = '&#8987; Saving...';
+  rec.mr.stop();
+}
+$('rec').onclick = () => rec ? stopClip() : startClip();
+function recordFrame() {   // right after drawing, every frame
+  if (!rec || rec.mr.state === 'stopping' || (rec.mr.state === 'inactive' && rec.started)) return;
+  rec.ctx.drawImage(glc, 0, 0, rec.canvas.width, rec.canvas.height);
+  rec.ctx.drawImage(ov, 0, 0, rec.canvas.width, rec.canvas.height);
+  if (!rec.started) { rec.started = true; rec.mr.start(500); rec.t0 = performance.now(); }   // first frame is a full one
+}
+
+// ---------- tracking ----------
+const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about 40 degrees
+let U = UP0.slice(), uSeen = false, upTime = -1e9;   // upTime: when U was last found from tags
+// The table plane: dot(U, p) = tableH for points on it (camera at the origin). Found in every frame (see refineTable).
+let tableH = null;
+let layoutFrame = null;   // the last camera -> world fit of the layout (see detectAndTrack)
+const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
+let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
+function resetTracking() { tracks.clear(); U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
+
+// One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
+// y down, z into the tag; R[j] is axis j in camera coordinates.
+// The face's horizontal direction from the tag's horizontal edges in the image, given the table's
+// normal U (cam: focal length and centre of the processed picture). An image line and the camera
+// centre span a plane (normal nl); a horizontal 3D line in it runs along U x nl. Unlike the tag's
+// own pose, this does not depend on its depth tilt, which is poorly known for a tag seen face-on
+// (a few degrees there are centimetres at the next mirror). r0: the pose's estimate (sign, which
+// edges are horizontal). Returns null when the view is too flat to tell.
+function edgeHeading(d, r0, cam) {
+  const c = d.corners.map(p => [p.x - cam.cx, p.y - cam.cy]);
+  const pr = P => [cam.f * P[0] / P[2], cam.f * P[1] / P[2]];
+  const t = d.pose.t, p0 = pr(t), ph = pr(add(t, mul(r0, 0.01))), pv = pr(add(t, mul(U, 0.01)));
+  const h2 = [ph[0] - p0[0], ph[1] - p0[1]], v2 = [pv[0] - p0[0], pv[1] - p0[1]];
+  const cos2 = (a, b) => Math.abs(a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b) || 1);
+  let acc = [0, 0, 0];
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) % 4], e = [b[0] - a[0], b[1] - a[1]];
+    if (cos2(e, h2) <= cos2(e, v2)) continue;          // a vertical edge
+    const nl = norm(cross([a[0] / cam.f, a[1] / cam.f, 1], [b[0] / cam.f, b[1] / cam.f, 1]));
+    let dv = cross(U, nl); const s = len(dv);
+    if (s < 0.15) return null;                         // camera nearly level with the table
+    dv = mul(dv, 1 / s); if (dot(dv, r0) < 0) dv = mul(dv, -1);
+    acc = add(acc, mul(dv, Math.hypot(...e) * s));
+  }
+  if (len(acc) < 1e-9) return null;
+  const r = horiz(acc, U);
+  return dot(r, r0) > Math.cos(45 * Math.PI / 180) ? r : null;   // far off even the pose: distrust
+}
+
+function cubeFromTag(d, prevX, cam) {
+  const xt = d.pose.R[0], yt = d.pose.R[1], zt = d.pose.R[2], t = d.pose.t;
+  // Only side faces: every cube carries a laser or mirror tile on top, which covers its top tag.
+  // Side face k (+X, +Y, -X, -Y counterclockwise from above), tag turned k quarter turns
+  // counterclockwise as seen from outside (when turned): the cube's +Z in tag axes is
+  // sin(th) x_t - cos(th) y_t, the face's horizontal "right" is cos(th) x_t + sin(th) y_t.
+  let k = 0;
+  if (S.turned) {
+    let best = -2;
+    for (let i = 0; i < 4; i++) {
+      const th = i * Math.PI / 2;
+      const z = add(mul(xt, Math.sin(th)), mul(yt, -Math.cos(th)));
+      if (dot(z, U) > best) { best = dot(z, U); k = i; }
+    }
+  }
+  const th = S.turned ? k * Math.PI / 2 : 0;
+  const Z = norm(add(mul(xt, Math.sin(th)), mul(yt, -Math.cos(th))));
+  if (dot(Z, U) < 0.5) return null;                    // tilted far off the table's normal: not an upright cube
+  let r = horiz(add(mul(xt, Math.cos(th)), mul(yt, Math.sin(th))), U);
+  if (cam && S.edgeYaw) r = edgeHeading(d, r, cam) || r;
+  const n = norm(cross(r, U));                         // outward normal, horizontal
+  let X;
+  if (S.turned) X = rotAbout(n, U, -k * Math.PI / 2);
+  else {                                               // the four sides look alike: keep the heading closest to the last one
+    k = 0; X = n;
+    if (prevX) for (let i = 1; i < 4; i++) { const Xi = rotAbout(n, U, -i * Math.PI / 2); if (dot(Xi, prevX) > dot(X, prevX)) { X = Xi; k = i; } }
+  }
+  return {face: k, c: sub(t, mul(n, HALF)), X, Z, w: 1};
+}
+
+// How far a tag's corners are from a true 30 mm square at the tag's fitted pose, relative to its
+// size in the picture. Any four corners are some square in perspective, but with the focal length
+// known they must fit one square: a corner pulled off the tag (its white border lost in a shadow,
+// merged with a dark object next to it) cannot, and such a tag would tilt the whole cube.
+function squareMisfit(d, f, cx, cy) {
+  const R = d.pose.R, t = d.pose.t, h = TAG / 2;
+  const proj = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([x, y]) => {
+    const P = add(t, add(mul(R[0], x), mul(R[1], y)));
+    return [f * P[0] / P[2] + cx, f * P[1] / P[2] + cy];
+  });
+  const c = d.corners;
+  let worst = 0, side = 0;
+  for (let i = 0; i < 4; i++) {
+    worst = Math.max(worst, Math.min(...proj.map(q => Math.hypot(q[0] - c[i].x, q[1] - c[i].y))));
+    side += Math.hypot(c[i].x - c[(i + 1) % 4].x, c[i].y - c[(i + 1) % 4].y) / 4;
+  }
+  return worst / side;
+}
+
+// The table plane in camera coordinates: dot(U, p) = tableH for points on it. It is found anew
+// in every frame from that frame's tags only, since a hand-held camera moves and tilts all the time.
+// U: first the detected tags' up axes; with two or more cubes in view, corrected from the cubes
+// themselves: their centres all lie at one height, so U is square to the line between any two.
+// (A tag's up axis tilts with its pose error, several degrees for a tag seen face-on from a low
+// camera; the line between two cubes is known far better.) Least squares with the tags' axes as
+// a weak prior; each cube's height counts by how well its distance is known (a tag's depth
+// error grows with the square of its distance).
+// seen: [[id, centre, X sum, weight, Z sum]] of the cubes detected in this frame.
+const heightSigma = c => 0.002 * Math.max(1, (len(c) / 0.3) ** 2);   // m
+function solve3(A, b) {
+  const d = (a, b, c) => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+  const col = j => [A[0][j], A[1][j], A[2][j]], D = d(col(0), col(1), col(2));
+  return [d(b, col(1), col(2)) / D, d(col(0), b, col(2)) / D, d(col(0), col(1), b) / D];
+}
+function refineTable(seen) {
+  if (!seen.length) { tableH = null; return; }
+  let Uf = [0, 0, 0];
+  for (const o of seen) Uf = add(Uf, o[4]);
+  Uf = norm(Uf);
+  if (seen.length >= 2) {
+    const lam = 400;                                     // prior: about 3 degrees
+    const A = [[lam, 0, 0], [0, lam, 0], [0, 0, lam]];
+    for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) {
+      const e = sub(seen[j][1], seen[i][1]), w = 1 / (heightSigma(seen[i][1]) ** 2 + heightSigma(seen[j][1]) ** 2);
+      for (let r = 0; r < 3; r++) for (let q = 0; q < 3; q++) A[r][q] += w * e[r] * e[q];
+    }
+    let Un = norm(solve3(A, mul(Uf, lam)));
+    if (dot(Un, Uf) < 0) Un = mul(Un, -1);
+    if (dot(Un, Uf) > Math.cos(25 * Math.PI / 180)) Uf = Un;   // far off the tags: a bad detection
+  }
+  U = Uf; uSeen = true;
+  let sw = 0, sh = 0;
+  for (const [, c] of seen) { const w = heightSigma(c) ** -2; sw += w; sh += w * (dot(c, U) - HALF); }
+  tableH = sh / sw;
+}
+
+// All cubes stand on one flat table: put each cube centre at the same height above the table
+// plane, so beams leave and meet cubes at one height and the cubes neither float nor sink. Only
+// the height is set; moving a cube along its viewing ray to the plane instead would also fix its
+// distance, but needs the table's tilt to well under a degree (at a 25 degree view, 1 degree is
+// 15+ mm along the ray), worse than a tag's own depth. A correction over 15 mm means something
+// does not fit (a cube held up, a misread tag): then the cube's own tags are trusted.
+function onTable(c) {
+  if (!S.flat || tableH === null) return c;
+  const dh = dot(c, U) - (tableH + HALF);
+  return Math.abs(dh) > 0.015 ? c : sub(c, mul(U, dh));
+}
+
+function detectAndTrack(now, pw, ph, sx) {
+  const pctx = procCanvas.getContext('2d', {willReadFrequently: true});
+  pctx.drawImage(source, 0, 0, pw, ph);
+  const px = pctx.getImageData(0, 0, pw, ph).data;
+  if (!gray || gray.length !== pw * ph) gray = new Uint8Array(pw * ph);
+  for (let i = 0, j = 0; j < gray.length; i += 4, j++) gray[j] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
+  const f = (pw / 2) / Math.tan(S.fov * Math.PI / 360);
+  api.pose(f, f, pw / 2, ph / 2);
+  api.M.HEAPU8.set(gray, api.buf(pw, ph, pw));
+  let dets = [];
+  try { dets = readDetections(); } catch (e) { console.error(e); }
+
+  const obs = new Map();   // id -> [cube sightings]
+  lastTags = [];
+  const okTag = d => {
+    const c = d.corners, sides = c.map((p, i) => Math.hypot(p.x - c[(i + 1) % 4].x, p.y - c[(i + 1) % 4].y));
+    return d.id <= 29 && d.margin >= S.margin && Math.min(...sides) >= 8 &&
+      Math.min(...sides) / Math.max(...sides) > 0.3 && d.pose && d.pose.t[2] > 0 &&
+      squareMisfit(d, f, pw / 2, ph / 2) < 0.04;   // good tags: under 0.02 (a pixel or two)
+  };
+  // Up, straight from this frame: a cube showing two side faces has its vertical edge along the
+  // cross product of their normals. This needs no earlier estimate, so a wrong one (e.g. after a
+  // frame with one face-on tag, which reads the same turned 90 degrees) cannot lock in.
+  const cam = {f, cx: pw / 2, cy: ph / 2};
+  const cand = dets.filter(okTag);
+  const upFrom = list => {
+    const normals = new Map();
+    for (const d of list) {
+      if (!normals.has(d.id)) normals.set(d.id, []);
+      normals.get(d.id).push(mul(d.pose.R[2], -1));
+    }
+    let up = [0, 0, 0];
+    for (const ns of normals.values()) for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) {
+      if (Math.abs(dot(ns[i], ns[j])) > 0.3) continue;                // not two faces of one cube (90 +- 17 degrees)
+      let v = cross(ns[i], ns[j]); const s = len(v);
+      v = mul(v, 1 / s);
+      const ref = uSeen && Math.abs(dot(v, U)) > 0.3 ? U : [0, -1, 0];   // camera held roughly upright
+      if (dot(v, ref) < 0) v = mul(v, -1);
+      up = add(up, mul(v, s));
+    }
+    return len(up) > 0.5 ? norm(up) : null;
+  };
+  const up2 = upFrom(cand);
+  if (up2) U = up2;
+  const sight = d => { const tr = tracks.get(d.id); return cubeFromTag(d, tr && tr.X, cam); };
+  // A tag with a corner off (its white border lost in a shadow, merged with something dark next
+  // to it) still decodes, but its pose tilts: the cube it gives leans 30-50 degrees, and can be read
+  // as the wrong face. Every cube stands upright on the table, so a tag whose up axis is far from
+  // the others' (or from the last frame's, with nothing else in view) is dropped, and up is found
+  // again without it. Good tags stay within about 12 degrees, even on a distorted ultra-wide picture.
+  const COS20 = Math.cos(20 * Math.PI / 180);
+  let sights = cand.map(d => ({d, c: sight(d)})).filter(x => x.c);
+  let ref = null;
+  if (sights.length >= 2) {   // the sighting that agrees with most others, and the mean of those
+    let bestN = 0, group = null;
+    for (const a of sights) { const g = sights.filter(b => dot(a.c.Z, b.c.Z) > COS20); if (g.length > bestN) { bestN = g.length; group = g; } }
+    if (bestN >= 2) ref = norm(group.reduce((z, x) => add(z, x.c.Z), [0, 0, 0]));
+  }
+  if (!ref) ref = up2 || (uSeen && now - upTime < 500 ? U : null);   // the camera turns little in half a second
+  if (ref) {
+    const bad = new Set(sights.filter(x => dot(x.c.Z, ref) <= COS20).map(x => x.d));
+    if (bad.size) {
+      U = upFrom(cand.filter(d => !bad.has(d))) || ref;
+      sights = cand.filter(d => !bad.has(d)).map(d => ({d, c: sight(d)})).filter(x => x.c && dot(x.c.Z, U) > COS20);
+    }
+  }
+  const good = new Map(sights.map(x => [x.d, x.c]));
+  for (const d of dets) {
+    const cube = good.get(d) || null;
+    if (cube) {
+      if (!obs.has(d.id)) obs.set(d.id, []);
+      obs.get(d.id).push(cube);
+    }
+    lastTags.push({id: d.id, corners: d.corners.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
+  }
+  const goodDets = dets.filter(d => d.id <= 29 && d.margin >= S.margin);
+  if (calib) calibCollect(goodDets, pw, ph, now); else autoFovCollect(goodDets, pw, ph, now);
+
+  const seen = [];   // [id, raw centre, X sum, weight, up-axis sum]
+  for (const [id, list] of obs) {
+    let W = 0, c = [0, 0, 0], X = [0, 0, 0], Z = [0, 0, 0];
+    for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); Z = add(Z, mul(o.Z, o.w)); }
+    seen.push([id, mul(c, 1 / W), X, W, Z]);
+  }
+  refineTable(seen);
+  if (seen.length) upTime = now;
+
+  // The layout. A hand-held camera moves all the time, so a cube's place in camera coordinates says
+  // little from one frame to the next; but the cubes stand still on the table, so their places
+  // relative to each other do. Each cube's place (x, y) and heading are kept in a table-fixed frame
+  // ("world", 2D in the table plane). Every frame the camera's place in it is fitted from the
+  // cubes in view (their centres and headings, each counted by how well it is known), each cube's
+  // measurement is turned into world coordinates and averaged into its kept pose, and the cubes
+  // are drawn from the kept poses. Single tag poses jitter by millimetres and degrees, which turns
+  // a beam visibly; averaged over frames it holds still. A cube that has really been moved shows a
+  // large difference several frames in a row and is then placed afresh. Hidden cubes keep their
+  // world pose and so stay put relative to the cubes in view.
+  for (const tr of tracks.values()) { tr.seenNow = false; }
+  const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
+  const to2 = v => [dot(v, E1), dot(v, E2)];
+  const meas = [];   // [id, tr, 2D place, heading, height (along U), weight of place]
+  for (const [id, c0, X0] of seen) {
+    const c = onTable(c0), X = horiz(X0, U);
+    let tr = tracks.get(id);
+    if (!tr) { tr = {c, X, n: 0, confirmed: false, mv: 0}; tracks.set(id, tr); }
+    const X2 = to2(X);
+    meas.push([id, tr, to2(c), Math.atan2(X2[1], X2[0]), dot(c, U), heightSigma(c) ** -2]);
+    tr.n++; tr.lastSeen = now; tr.seenNow = true;
+    if (tr.n >= S.confirm) tr.confirmed = true;
+  }
+  // Camera -> world for this frame: world = R(phi) p + T.
+  const fitFrame = list => {
+    if (!list.length) return null;
+    let W = 0, pm = [0, 0], Pm = [0, 0];
+    for (const m of list) { W += m[5]; pm = [pm[0] + m[5] * m[2][0], pm[1] + m[5] * m[2][1]]; Pm = [Pm[0] + m[5] * m[1].P[0], Pm[1] + m[5] * m[1].P[1]]; }
+    pm = [pm[0] / W, pm[1] / W]; Pm = [Pm[0] / W, Pm[1] / W];
+    let sc = 0, ss = 0;
+    const wh = 1 / 0.035 ** 2;   // a heading is known to about 2 degrees
+    for (const m of list) {
+      const q = [m[2][0] - pm[0], m[2][1] - pm[1]], Q = [m[1].P[0] - Pm[0], m[1].P[1] - Pm[1]];
+      sc += m[5] * (q[0] * Q[0] + q[1] * Q[1]); ss += m[5] * (q[0] * Q[1] - q[1] * Q[0]);   // centres (Procrustes)
+      const da = m[1].th - m[3]; sc += wh * Math.cos(da); ss += wh * Math.sin(da);         // headings
+    }
+    const phi = Math.atan2(ss, sc), co = Math.cos(phi), si = Math.sin(phi);
+    return {phi, co, si, T: [Pm[0] - (co * pm[0] - si * pm[1]), Pm[1] - (si * pm[0] + co * pm[1])]};
+  };
+  const toW = (F, p) => [F.co * p[0] - F.si * p[1] + F.T[0], F.si * p[0] + F.co * p[1] + F.T[1]];
+  const fromW = (F, P) => { const d = [P[0] - F.T[0], P[1] - F.T[1]]; return [F.co * d[0] + F.si * d[1], -F.si * d[0] + F.co * d[1]]; };
+  const angDiff = a => Math.atan2(Math.sin(a), Math.cos(a));
+  const POS_TOL = 0.012, ANG_TOL = 6 * Math.PI / 180;
+  const off = (F, m) => {   // how far a measurement is from the cube's kept pose: [m, rad]
+    const P = toW(F, m[2]);
+    return [Math.hypot(P[0] - m[1].P[0], P[1] - m[1].P[1]), Math.abs(angDiff(m[3] + F.phi - m[1].th))];
+  };
+  let anchors = meas.filter(m => m[1].P && m[1].confirmed);
+  let F = fitFrame(anchors);
+  if (F && anchors.length > 1) {   // a cube that was moved must not drag the frame: fit again without the misfits
+    const fits = anchors.filter(m => { const [dp, da] = off(F, m); return dp < POS_TOL && da < ANG_TOL; });
+    if (fits.length && fits.length < anchors.length) { anchors = fits; F = fitFrame(fits); }
+  }
+  if (!F) F = layoutFrame || {phi: 0, co: 1, si: 0, T: [0, 0]};   // nothing to go by: as in the last frame
+  layoutFrame = F;
+  const ALPHA = 0.15;   // averaging of a still cube's pose (about 7 frames)
+  for (const m of meas) {
+    const tr = m[1], Pm = toW(F, m[2]), thm = m[3] + F.phi;
+    if (!tr.P) { tr.P = Pm; tr.th = thm; tr.mv = 0; }
+    else {
+      const [dp, da] = off(F, m);
+      if (dp > POS_TOL || da > ANG_TOL) {
+        if (++tr.mv >= 3) { tr.P = Pm; tr.th = thm; tr.mv = 0; }   // moved: start again from here
+      } else {
+        tr.mv = 0;
+        tr.P = [tr.P[0] + ALPHA * (Pm[0] - tr.P[0]), tr.P[1] + ALPHA * (Pm[1] - tr.P[1])];
+        tr.th += ALPHA * angDiff(thm - tr.th);
+      }
+    }
+    tr.h = m[4];
+  }
+  // Every cube, seen or hidden, is drawn from its kept world pose.
+  const hTable = tableH !== null && S.flat ? tableH + HALF : null;
+  cam.w = pw; cam.h = ph;
+  const anyTags = meas.length > 0;
+  // a cube whose id is read but whose tags were all rejected (a misread corner) is still there
+  const sawId = new Set(dets.filter(d => d.margin >= S.margin).map(d => d.id));
+  for (const [id, tr] of tracks) {
+    if (!tr.seenNow) {
+      tr.n = 0;
+      if (!tr.confirmed || now - tr.lastSeen > S.hold * 1000) { tracks.delete(id); continue; }
+    }
+    if (tr.P) {
+      const p = fromW(F, tr.P), a = tr.th - F.phi;
+      const h = tr.seenNow ? tr.h : hTable !== null ? hTable : dot(tr.c, U);
+      tr.c = add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, h));
+      tr.X = add(mul(E1, Math.cos(a)), mul(E2, Math.sin(a)));
+    } else { tr.X = horiz(tr.X, U); }
+    if (tr.seenNow) { tr.expectSince = null; continue; }
+    // a hidden cube where another cube is now seen cannot still be there
+    let gone = false;
+    for (const [id2, t2] of tracks) if (id2 !== id && t2.seenNow && len(sub(t2.c, tr.c)) < 0.035) { gone = true; break; }
+    // A hidden cube with a tag that should be in plain view (well inside the picture, facing the
+    // camera, large enough, not behind a cube in view) while other tags are read fine has been
+    // taken away. A short grace time covers a hand passing in front of it.
+    if (!gone && anyTags && !sawId.has(id) && tagShouldShow(tr, id, cam)) {
+      if (tr.expectSince == null) tr.expectSince = now;
+      else if (now - tr.expectSince > 700) gone = true;
+    } else tr.expectSince = null;
+    if (gone) tracks.delete(id);
+  }
+}
+// Would cube tr show a readable side tag in this frame? (Processed-picture pixels.)
+function tagShouldShow(tr, id, cam) {
+  const pr = P => [cam.f * P[0] / P[2] + cam.cx, cam.f * P[1] / P[2] + cam.cy];
+  for (let k = 0; k < 4; k++) {
+    const n = rotAbout(tr.X, U, k * Math.PI / 2), fc = add(tr.c, mul(n, HALF));
+    if (fc[2] < 0.05) continue;
+    const cv = -dot(n, norm(fc));                                 // cosine of the viewing angle
+    if (cv < 0.35) continue;                                      // seen at over about 70 degrees, or from behind
+    const px = cam.f * TAG / fc[2];                               // tag size in pixels
+    if (px < 22 || px * cv < 16) continue;                        // too small, or too foreshortened, to read
+    const q = pr(fc), mg = px;                                    // the whole tag well inside the picture
+    if (q[0] < mg || q[0] > cam.w - mg || q[1] < mg || q[1] > cam.h - mg) continue;
+    let covered = false;                                          // a nearer cube in view in front of it
+    for (const [id2, t2] of tracks) {
+      if (id2 === id || !t2.seenNow || t2.c[2] > fc[2]) continue;
+      const q2 = pr(t2.c), r2 = cam.f * 0.035 / t2.c[2];
+      if (Math.hypot(q2[0] - q[0], q2[1] - q[1]) < r2 + px / 2) { covered = true; break; }
+    }
+    if (!covered) return true;
+  }
+  return false;
+}
+
+// ---------- field-of-view calibration ----------
+// With the wrong focal length the outlines still fit the picture, but depth is stretched relative
+// to width, which turns directions on the table (a mirror's diagonal, the laser's heading). Two side
+// tags of one cube must be 90 degrees apart and point back to the same cube centre; that holds only
+// for the true focal length. Pairs of such tags are collected (their corners), then the FOV that
+// fits them best is searched, solving each tag's pose from its corners for every candidate.
+let calib = null;   // {pairs: [{a, b (corner lists), cx, cy, w}], last, until}
+const CALIB_PAIRS = 40;
+// Automatic: the same pairs are gathered all the time (a cube showing two side faces is common), and
+// every 10 new ones the best FOV is fitted again; it is taken when it fits clearly better than
+// the current one, and kept for this camera.
+const autoFov = {pairs: [], last: 0, newPairs: 0};
+function autoFovCollect(dets, pw, ph, now) {
+  if (calib || !S.autoFov) return;
+  const n = autoFov.pairs.length;
+  collectPairs(autoFov, dets, pw, ph, now, 300);
+  autoFov.newPairs += autoFov.pairs.length - n;
+  if (autoFov.pairs.length > 60) autoFov.pairs.splice(0, autoFov.pairs.length - 60);
+  if (autoFov.newPairs < 10 || autoFov.pairs.length < 12) return;
+  autoFov.newPairs = 0;
+  const r = calibFit(autoFov.pairs), cur = calibError(autoFov.pairs, S.fov);
+  if (r.err < 0.75 * cur && Math.abs(r.fov - S.fov) >= 1) {
+    setFov(r.fov, true);
+    calibStatus(`Field of view adjusted to ${S.fov}° for this camera`);
+    setTimeout(() => { if (!calib) calibStatus(''); }, 6000);
+  }
+}
+function calibCollect(dets, pw, ph, now) {
+  collectPairs(calib, dets, pw, ph, now, 150);
+  calibStatus();
+  if (calib.pairs.length >= CALIB_PAIRS) calibFinish();
+}
+function collectPairs(into, dets, pw, ph, now, gap) {
+  if (now - into.last < gap) return;
+  const byId = {};
+  for (const d of dets) (byId[d.id] = byId[d.id] || []).push(d);
+  for (const id in byId) {
+    const l = byId[id]; if (l.length < 2) continue;
+    // the two largest tags of this cube, each at least 20 px across
+    const size = d => Math.hypot(d.corners[0].x - d.corners[2].x, d.corners[0].y - d.corners[2].y);
+    l.sort((a, b) => size(b) - size(a));
+    if (size(l[1]) < 20) continue;
+    into.pairs.push({a: l[0].corners.map(p => [p.x, p.y]), b: l[1].corners.map(p => [p.x, p.y]), cx: pw / 2, cy: ph / 2, w: pw});
+    into.last = now;
+  }
+}
+// Pose of a square tag (side TAG) from its 4 corners (cyclic order) for focal length f:
+// homography from the tag's corners (+-1, +-1) to the centred image, then K^-1 H = [r1 r2 t].
+function tagPose(cs, f, cx, cy) {
+  const src = [[-1, 1], [1, 1], [1, -1], [-1, -1]], A = [], bb = [];
+  cs.forEach(([x, y], i) => {
+    const [u, v] = src[i], X = x - cx, Y = y - cy;
+    A.push([u, v, 1, 0, 0, 0, -u * X, -v * X]); bb.push(X);
+    A.push([0, 0, 0, u, v, 1, -u * Y, -v * Y]); bb.push(Y);
+  });
+  const h = solve(A, bb); if (!h) return null;
+  const H = [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1]];
+  const col = j => [H[0][j] / f, H[1][j] / f, H[2][j]];
+  const h1 = col(0), h2 = col(1), h3 = col(2), lam = Math.sqrt(len(h1) * len(h2));
+  let t = mul(h3, TAG / 2 / lam);
+  if (t[2] < 0) t = mul(t, -1);
+  let n = norm(cross(h1, h2));
+  if (dot(n, t) > 0) n = mul(n, -1);   // outward: towards the camera
+  return {t, n};
+}
+function solve(A, b) {   // Gaussian elimination with partial pivoting
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const k = M[r][c] / M[c][c]; for (let j = c; j <= n; j++) M[r][j] -= k * M[c][j]; }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+// Mean misfit of the pairs at a FOV: |angle between the faces - 90| in degrees + centre gap in mm.
+function calibError(pairs, fov) {
+  let e = 0;
+  for (const p of pairs) {
+    const f = (p.w / 2) / Math.tan(fov * Math.PI / 360);
+    const A = tagPose(p.a, f, p.cx, p.cy), B = tagPose(p.b, f, p.cx, p.cy);
+    if (!A || !B) { e += 90; continue; }
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(A.n, B.n)))) * 180 / Math.PI;
+    const gap = len(sub(sub(A.t, mul(A.n, HALF)), sub(B.t, mul(B.n, HALF)))) * 1000;
+    e += Math.min(Math.abs(ang - 90) + gap, 60);   // capped, so a bad pair cannot dominate
+  }
+  return e / pairs.length;
+}
+function calibFit(pairs) {
+  let best = 65, be = Infinity;
+  for (let fov = 30; fov <= 150; fov += 0.5) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
+  for (let fov = best - 0.5; fov <= best + 0.5; fov += 0.05) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
+  return {fov: best, err: be, at65: calibError(pairs, 65)};
+}
+function calibStatus(msg) {
+  $('calibMsg').textContent = msg || (calib ? `Show a cube with two side faces visible (a corner towards the camera), in different places: ${calib.pairs.length}/${CALIB_PAIRS}` : '');
+}
+function calibFinish() {
+  const pairs = calib.pairs; calib = null;
+  api.opts(1.5, 0.0, 1, 1, 0, 1, 0);
+  $('calib').textContent = 'Calibrate FOV';
+  if (pairs.length < 5) { calibStatus('Too few views of two faces of a cube; nothing changed.'); return; }
+  const r = calibFit(pairs);
+  setFov(r.fov, true); resetTracking();
+  calibStatus(`FOV set to ${S.fov}° (fit error ${r.err.toFixed(1)}, was ${r.at65.toFixed(1)} at 65°)`);
+  setTimeout(() => { if (!calib) calibStatus(''); }, 8000);
+}
+$('calib').onclick = () => {
+  if (calib) { calibFinish(); return; }
+  calib = {pairs: [], last: 0}; $('calib').textContent = 'Finish calibration'; calibStatus();
+  api.opts(1.0, 0.0, 1, 1, 0, 1, 0);   // full-resolution quads: finds the slanted second face more often (slower)
+};
+
+// ---------- laser path ----------
+// Traced in the table plane (basis E1, E2 with U up), each element at its own height.
+// Curved mirrors: each mirror cube carries a spherical mirror of focal length f (mm; > 0 concave,
+// < 0 convex, 0 flat), radius of curvature 2f, its centre of curvature on the reflecting side.
+// The source sends a fan of rays (Divergence, half angle) in the table plane. The centre ray (the
+// chief ray) is traced as in the laser app, with Mirror snap, and fixes which mirrors the bundle
+// meets in which order (a sequential trace, as in optical design); every other ray then meets the
+// same mirrors in turn, at its own point on the curved surface, and stops where it runs past a
+// disc's rim (vignetting).
+const F_DEFAULT = {1: 100, 2: 50, 3: 150, 4: -100, 5: 75, 6: 200, 7: -50, 8: 120, 9: 60};
+const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
+const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${f}` : `f −${-f}`;
+function traceBeams() {
+  const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
+  const to2 = v => [dot(v, E1), dot(v, E2)];
+  const to3 = (p, z) => add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, z));
+  const beamUp = HALF + S.beamH / 1000;
+  const mirrors = [], lasers = [];
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    const cfg = cubeCfg(id);
+    const X2 = to2(tr.X), a0 = Math.atan2(X2[1], X2[0]);
+    const el = {id, p: to2(tr.c), z: dot(tr.c, U) + beamUp, cfg};
+    if (cfg.role === 'mirror') {
+      const a = a0 - Math.PI / 4 + cfg.turn * Math.PI / 2;
+      el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
+      const f = focal(id, cfg) / 1000;
+      el.R = Math.abs(f) > 1e-4 ? 2 * f : 0;
+      if (el.R) el.C = [el.p[0] + el.N[0] * el.R, el.p[1] + el.N[1] * el.R];
+      mirrors.push(el);
+    } else if (cfg.role === 'laser') {
+      const a = a0 + cfg.turn * Math.PI / 2;
+      el.d = [Math.cos(a), Math.sin(a)];
+      lasers.push(el);
+    }
+  }
+  const d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
+  const unit = a => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
+  const rot = (v, c, s) => [v[0] * c - v[1] * s, v[0] * s + v[1] * c];
+  // The point of a mirror's surface at tangential offset s, and the surface normal there (towards the reflecting side).
+  const surf = (m, s) => {
+    if (!m.R) return {q: [m.p[0] + m.T[0] * s, m.p[1] + m.T[1] * s], n: m.N};
+    const sg = Math.sign(m.R), h = Math.sqrt(Math.max(0, m.R * m.R - s * s));
+    const q = [m.C[0] + m.T[0] * s - m.N[0] * sg * h, m.C[1] + m.T[1] * s - m.N[1] * sg * h];
+    return {q, n: unit([sg * (m.C[0] - q[0]), sg * (m.C[1] - q[1])])};
+  };
+  // A ray against a mirror's surface (the whole sphere, or the plane): hit point, normal, offset s; null if it misses
+  const hitMirror = (p, d, m) => {
+    let t;
+    if (!m.R) {
+      const den = d2(d, m.N); if (Math.abs(den) < 1e-9) return null;
+      t = d2([m.p[0] - p[0], m.p[1] - p[1]], m.N) / den;
+    } else {
+      const w = [p[0] - m.C[0], p[1] - m.C[1]], b = d2(d, w), c = d2(w, w) - m.R * m.R, disc = b * b - c;
+      if (disc < 0) return null;
+      let best = null;   // the intersection on the cap near the vertex, not the far side of the sphere
+      for (const tt of [-b - Math.sqrt(disc), -b + Math.sqrt(disc)]) {
+        if (tt <= 1e-4) continue;
+        const q = [p[0] + d[0] * tt, p[1] + d[1] * tt], e = Math.hypot(q[0] - m.p[0], q[1] - m.p[1]);
+        if (!best || e < best.e) best = {tt, e};
+      }
+      if (!best) return null;
+      t = best.tt;
+    }
+    if (!(t > 1e-4)) return null;
+    const q = [p[0] + d[0] * t, p[1] + d[1] * t], s = d2([q[0] - m.p[0], q[1] - m.p[1]], m.T);
+    return {t, q, s, n: surf(m, s).n};
+  };
+  const segs = [], flares = [], sheets = [];
+  const snap = S.snap / 1000, snapT = Math.tan(S.snapA * Math.PI / 180);
+  const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
+  const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
+  const shifted = (m, D) => {   // a mirror slid along its surface by D (the snap)
+    const o = Object.assign({}, m, {p: [m.p[0] + m.T[0] * D, m.p[1] + m.T[1] * D]});
+    if (m.R) o.C = [m.C[0] + m.T[0] * D, m.C[1] + m.T[1] * D];
+    return o;
+  };
+  for (const L of lasers) {
+    // The fan is traced leg by leg. Its middle ray chooses the next mirror (Mirror snap as in the
+    // laser app). Snapping slides that mirror sideways, by at most the snap allowance, so the
+    // whole fan lands on the disc if it fits (or its middle, if the fan is wider than the disc):
+    // tag poses are a few mm and degrees off, and a fan hitting a disc's edge would lose half its rays.
+    const src = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT];
+    flares.push({P: to3(src, L.z), s: 0.9, a: 1.2});
+    const rays = [];
+    for (let i = 0; i < nRays; i++) {
+      const a = nRays === 1 ? 0 : div * (2 * i / (nRays - 1) - 1);
+      rays.push({p: src, z: L.z, d: rot(L.d, Math.cos(a), Math.sin(a)), alive: true, path: []});
+    }
+    let last = null;
+    for (let bounce = 0; bounce < 30; bounce++) {
+      const live = rays.filter(r => r.alive);
+      if (!live.length) break;
+      const chief = live[live.length >> 1], p = chief.p, d = chief.d;
+      let best = null, bestTier = 9;
+      for (const m of mirrors) {
+        if (m === last) continue;
+        const r = [m.p[0] - p[0], m.p[1] - p[1]];
+        let cand = null;
+        const h = hitMirror(p, d, m);
+        if (h && Math.abs(h.s) <= R_MIRROR) cand = {t: h.t, m, s: h.s, tier: 0};
+        if (!cand) {
+          for (const sg of [-1, 1]) {   // nearest disc edge to the beam
+            const e = [r[0] + m.T[0] * sg * R_MIRROR, r[1] + m.T[1] * sg * R_MIRROR];
+            const te = d2(e, d); if (te <= 1e-3) continue;
+            const miss = Math.abs(d[0] * e[1] - d[1] * e[0]);
+            const tier = miss <= snap ? 1 : miss <= snap + te * snapT ? 2 : 9;
+            if (tier < 9 && (!cand || miss < cand.miss)) cand = {t: te, m, s: sg * R_MIRROR, tier, miss};
+          }
+          if (cand && m.cfg.oneSide) {   // never let the magnet steer a beam onto a mirror's back
+            const q = [r[0] + m.T[0] * cand.s, r[1] + m.T[1] * cand.s];
+            if (d2(q, m.N) > 0) cand = null;
+          }
+        }
+        if (!cand) continue;
+        const g = cand.tier <= 1 ? 0 : 1;
+        if (!best || g < bestTier || (g === bestTier && cand.t < best.t)) { best = cand; bestTier = g; }
+      }
+      let hous = null;
+      for (const o of lasers) {
+        if (o === L && bounce === 0) continue;
+        const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
+        if (t > 1e-3 && (!best || t < best.t)) { best = null; hous = o; }
+      }
+      if (!best) {   // the open end, or another source's housing
+        for (const r of live) {
+          const t = hous ? rayBox(r.p, r.d, hous.p, hous.d, 0.0195, 0.012) : -1;
+          const l = t > 1e-3 ? t : S.maxLen;
+          r.path.push({A: r.p, B: [r.p[0] + r.d[0] * l, r.p[1] + r.d[1] * l], za: r.z, zb: r.z, fade: !(t > 1e-3)});
+          r.alive = false;
+        }
+        break;
+      }
+      // Where the fan crosses the mirror's plane, and how to move it onto the disc: the angle part of
+      // the snap turns the fan (up to Mirror snap's degrees), the mm part slides the mirror (up to its mm),
+      // so the hit points stay on or near the real disc.
+      const m0 = best.m;
+      const foot = phi => {
+        let lo = Infinity, hi = -Infinity;
+        const c = Math.cos(phi), sn = Math.sin(phi);
+        for (const r of live) {
+          const dd = phi ? rot(r.d, c, sn) : r.d, den = d2(dd, m0.N); if (Math.abs(den) < 1e-6) continue;
+          const t = d2([m0.p[0] - r.p[0], m0.p[1] - r.p[1]], m0.N) / den;
+          const sx = d2([r.p[0] + dd[0] * t - m0.p[0], r.p[1] + dd[1] * t - m0.p[1]], m0.T);
+          lo = Math.min(lo, sx); hi = Math.max(hi, sx);
+        }
+        return [lo, hi];
+      };
+      const room = R_MIRROR * 0.92;
+      const need = ([lo, hi]) => hi - lo > 2 * room ? (hi + lo) / 2 : hi > room ? hi - room : lo < -room ? lo + room : 0;
+      let D = need(foot(0));
+      if (Math.abs(D) > snap && S.snapA > 0) {
+        const f0 = foot(0), f1 = foot(1e-3), rate = ((f1[0] + f1[1]) - (f0[0] + f0[1])) / 2 / 1e-3;
+        if (Math.abs(rate) > 1e-6) {
+          const lim = S.snapA * Math.PI / 180;
+          const phi = Math.max(-lim, Math.min(lim, -(D - Math.sign(D) * snap) / rate));
+          const c = Math.cos(phi), sn = Math.sin(phi);
+          for (const r of live) r.d = rot(r.d, c, sn);
+          D = need(foot(0));
+        }
+      }
+      D = Math.max(-snap, Math.min(snap, D));
+      const m = D ? shifted(m0, D) : m0;
+      let any = false;
+      for (const r of live) {
+        const h = hitMirror(r.p, r.d, m);
+        if (!h || Math.abs(h.s) > R_MIRROR || h.t > 3) {   // runs past the disc: a short fading stub
+          r.path.push({A: r.p, B: [r.p[0] + r.d[0] * 0.06, r.p[1] + r.d[1] * 0.06], za: r.z, zb: r.z, fade: true, stray: true});
+          r.alive = false; continue;
+        }
+        r.path.push({A: r.p, B: h.q, za: r.z, zb: m.z});
+        if (m.cfg.oneSide && d2(r.d, m.N) > 0) { r.alive = false; continue; }   // its back: stops there
+        const k = 2 * d2(r.d, h.n);
+        r.d = [r.d[0] - k * h.n[0], r.d[1] - k * h.n[1]];
+        r.p = h.q; r.z = m.z; any = true;
+        if (r === chief) flares.push({P: to3(h.q, m.z), s: 1.1, a: 0.7});
+      }
+      if (!any) break;
+      last = m0;
+    }
+    const paths = rays.map(r => r.path);
+    for (const path of paths) {
+      let u = 0;
+      for (const g of path) {
+        const l = Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
+        segs.push({A: to3(g.A, g.za), B: to3(g.B, g.zb), u0: u, u1: u + l, fade: !!g.fade, w: S.rayD / S.beamD, a: g.stray ? rayA * 0.6 : rayA});
+        u += l;
+      }
+    }
+    // --- the light between neighbouring rays: a sheet, brighter where the fan is narrow (a focus) ---
+    const wRef = 0.1 * 2 * div / Math.max(1, nRays - 1);   // the gap between neighbouring rays 10 cm from the source: brightness 1
+    const dens = w => Math.min(3, wRef / Math.max(w, 1e-6));
+    for (let i = 0; i + 1 < paths.length; i++) {
+      const P = paths[i], Q = paths[i + 1];
+      for (let k = 0; k < Math.min(P.length, Q.length); k++) {
+        const g = P[k], h = Q[k];
+        if (g.stray || h.stray) break;
+        const fade = g.fade || h.fade;
+        const quad = (A1, A2, B1, B2, za, zb, fa, fb) => {
+          // split where the two rays cross (a focus between the mirrors)
+          const r = [B1[0] - A1[0], B1[1] - A1[1]], q = [B2[0] - A2[0], B2[1] - A2[1]], den = r[0] * q[1] - r[1] * q[0];
+          const w0 = [A2[0] - A1[0], A2[1] - A1[1]];
+          const t = Math.abs(den) > 1e-12 ? (w0[0] * q[1] - w0[1] * q[0]) / den : -1, uu = Math.abs(den) > 1e-12 ? (w0[0] * r[1] - w0[1] * r[0]) / den : -1;
+          const va = Math.hypot(w0[0], w0[1]), vb = Math.hypot(B2[0] - B1[0], B2[1] - B1[1]);
+          if (t > 0.001 && t < 0.999 && uu > 0.001 && uu < 0.999) {
+            const X = [A1[0] + r[0] * t, A1[1] + r[1] * t], zx = za + (zb - za) * t, fx = fa + (fb - fa) * t;
+            sheets.push([to3(A1, za), to3(A2, za), to3(X, zx), dens(va) * fa, dens(va) * fa, 3 * fx]);
+            sheets.push([to3(X, zx), to3(B1, zb), to3(B2, zb), 3 * fx, dens(vb) * fb, dens(vb) * fb]);
+          } else {
+            sheets.push([to3(A1, za), to3(A2, za), to3(B2, zb), dens(va) * fa, dens(va) * fa, dens(vb) * fb]);
+            sheets.push([to3(A1, za), to3(B2, zb), to3(B1, zb), dens(va) * fa, dens(vb) * fb, dens(vb) * fb]);
+          }
+        };
+        if (fade) {   // the open end: split into steps so the crossing test and the fade both hold
+          const n = 12;
+          for (let j = 0; j < n; j++) {
+            const f0 = j / n, f1 = (j + 1) / n, at = (g, f) => [g.A[0] + (g.B[0] - g.A[0]) * f, g.A[1] + (g.B[1] - g.A[1]) * f];
+            quad(at(g, f0), at(h, f0), at(g, f1), at(h, f1), g.za, g.za, 1 - f0, 1 - f1);
+          }
+        } else quad(g.A, h.A, g.B, h.B, g.za, g.zb, 1, 1);
+      }
+    }
+  }
+  return {segs, flares, sheets};
+}
+// 2D ray against an oriented rectangle (centre c, axis a, half sizes hx, hy); entry distance or -1
+function rayBox(p, d, c, a, hx, hy) {
+  const b = [-a[1], a[0]], r = [p[0] - c[0], p[1] - c[1]];
+  const po = [r[0] * a[0] + r[1] * a[1], r[0] * b[0] + r[1] * b[1]], dd = [d[0] * a[0] + d[1] * a[1], d[0] * b[0] + d[1] * b[1]];
+  let t0 = -Infinity, t1 = Infinity;
+  for (const [o, v, h] of [[po[0], dd[0], hx], [po[1], dd[1], hy]]) {
+    if (Math.abs(v) < 1e-9) { if (Math.abs(o) > h) return -1; continue; }
+    let ta = (-h - o) / v, tb = (h - o) / v; if (ta > tb) [ta, tb] = [tb, ta];
+    t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+  }
+  return t1 >= t0 && t0 > 0 ? t0 : -1;
+}
+
+// ---------- WebGL rendering ----------
+const glc = $('gl'), ov = $('ov'), octx = ov.getContext('2d');
+const procCanvas = document.createElement('canvas');
+let gray = null;
+const gl = glc.getContext('webgl2', {antialias: true, alpha: false, premultipliedAlpha: false});
+if (!gl) $('err').textContent = 'WebGL2 is not available in this browser.';
+const PROJ = `uniform vec4 uK; uniform vec2 uWH;
+vec4 project(vec3 p) { // camera frame (x right, y down, z forward) -> clip space; near 2 cm, far 20 m
+  float n = 0.02, f = 20.0;
+  return vec4(2.0*uK.x*p.x/uWH.x + (2.0*uK.z/uWH.x - 1.0)*p.z, -2.0*uK.y*p.y/uWH.y + (1.0 - 2.0*uK.w/uWH.y)*p.z,
+              (p.z*(f + n) - 2.0*f*n)/(f - n), p.z); }`;
+function program(vs, fs) {
+  const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, vs)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return {p, u};
+}
+let progVideo, progDepth, progBeam, tex, vbo;
+if (gl) {
+  progVideo = program(`in vec2 aP; out vec2 vT; void main(){ vT = vec2(aP.x*0.5 + 0.5, 0.5 - aP.y*0.5); gl_Position = vec4(aP, 0.0, 1.0); }`,
+    `in vec2 vT; uniform sampler2D uTex; uniform float uDark; out vec4 o; void main(){ o = vec4(texture(uTex, vT).rgb*(1.0 - uDark), 1.0); }`);
+  progDepth = program(`in vec3 aP; ${PROJ} void main(){ gl_Position = project(aP); }`, `out vec4 o; void main(){ o = vec4(0.0); }`);
+  progBeam = program(`in vec3 aP; in vec4 aA; out vec4 vA; ${PROJ} void main(){ vA = aA; gl_Position = project(aP); }`,
+    `in vec4 vA; uniform float uTime, uGain; out vec4 o;
+     void main() {
+       vec3 c;
+       if (vA.z > 1.5) {            // light sheet: flat purple, brighter where the fan is narrow
+         c = vec3(0.75, 0.35, 1.0)*0.35 + vec3(0.25, 0.2, 0.25)*min(vA.w, 1.0);
+         o = vec4(c*vA.w*uGain, 1.0); return;
+       } else if (vA.z < 0.5) {            // beam: x across (-1..1), y along (m), w intensity
+         float r = abs(vA.x);
+         float core = exp(-pow(r/0.2, 2.0));
+         float strands = 0.8 + 0.2*sin(vA.x*48.0 + 2.0*sin(vA.y*25.0 - uTime*2.0));
+         float flow = 0.88 + 0.12*sin(vA.y*70.0 - uTime*10.0);
+         float halo = 0.5*exp(-pow(r/0.45, 2.0)) + 0.16*(1.0 - r)*(1.0 - r);
+         c = vec3(1.0, 0.92, 1.0)*core*1.25*strands + vec3(0.6, 0.2, 1.0)*halo*flow;
+       } else {                      // flare: x, y in -1..1
+         float r = length(vA.xy);
+         float rays = pow(max(0.0, 1.0 - abs(vA.x*vA.y)*40.0), 2.0)*(1.0 - r);
+         c = vec3(1.0, 0.88, 1.0)*exp(-r*r*14.0)*1.3 + vec3(0.62, 0.25, 1.0)*(exp(-r*4.0)*0.45 + rays*0.35);
+         c *= smoothstep(1.0, 0.7, r);
+       }
+       o = vec4(c*vA.w*uGain, 1.0);
+     }`);
+  tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  vbo = gl.createBuffer();
+}
+function drawArrays(prog, data, stride, attrs, mode = gl.TRIANGLES) {
+  gl.useProgram(prog.p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
+  const locs = [];
+  for (const [name, size, off] of attrs) {
+    const loc = gl.getAttribLocation(prog.p, name); if (loc < 0) continue;
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, off * 4); locs.push(loc);
+  }
+  gl.drawArrays(mode, 0, data.length / stride);
+  locs.forEach(l => gl.disableVertexAttribArray(l));
+}
+
+// The real things in front of the beam, drawn into the depth buffer only, so beams pass behind them.
+function occluders() {
+  const tri = [];
+  const box = (c, ax, ay, az, hx, hy, hz) => {
+    const P = (i, j, k) => add(add(add(c, mul(ax, i * hx)), mul(ay, j * hy)), mul(az, k * hz));
+    const v = [P(-1, -1, -1), P(1, -1, -1), P(1, 1, -1), P(-1, 1, -1), P(-1, -1, 1), P(1, -1, 1), P(1, 1, 1), P(-1, 1, 1)];
+    for (const [a, b, cc, d] of [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+      tri.push(...v[a], ...v[b], ...v[cc], ...v[a], ...v[cc], ...v[d]);
+  };
+  const beamUp = HALF + S.beamH / 1000;
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    const Z = U, X = tr.X, Y = cross(Z, X), cfg = cubeCfg(id);
+    box(tr.c, X, Y, Z, HALF - 0.0008, HALF - 0.0008, HALF - 0.0008);
+    if (cfg.role === 'none') continue;
+    const top = add(tr.c, mul(Z, HALF));
+    box(add(top, mul(Z, 0.0023)), X, Y, Z, 0.0195, 0.0195, 0.0023);        // the tile
+    if (cfg.role === 'laser') {
+      const D = rotAbout(X, Z, cfg.turn * Math.PI / 2);
+      box(add(top, mul(Z, 0.019)), D, cross(Z, D), Z, 0.019, 0.0115, 0.0145);   // the housing
+    } else {
+      const T = rotAbout(X, Z, -Math.PI / 4 + cfg.turn * Math.PI / 2), N = cross(Z, T);
+      box(add(top, mul(Z, 0.008)), T, N, Z, 0.018, 0.004, 0.0035);               // the cradle
+      const m = add(tr.c, mul(Z, beamUp)), n = 24, r = R_MIRROR - 0.0005, h = 0.0012;   // the disc
+      for (let i = 0; i < n; i++) {
+        const a0 = 2 * Math.PI * i / n, a1 = 2 * Math.PI * (i + 1) / n;
+        const q = (a, s) => add(add(add(m, mul(T, r * Math.cos(a))), mul(Z, r * Math.sin(a))), mul(N, s * h));
+        tri.push(...m.map((x, j) => x + N[j] * h), ...q(a0, 1), ...q(a1, 1));
+        tri.push(...m.map((x, j) => x - N[j] * h), ...q(a1, -1), ...q(a0, -1));
+        tri.push(...q(a0, 1), ...q(a0, -1), ...q(a1, -1), ...q(a0, 1), ...q(a1, -1), ...q(a1, 1));
+      }
+    }
+  }
+  return new Float32Array(tri);
+}
+
+function beamGeometry(segs, flares, sheets) {
+  const out = [], W = S.beamD / 1000 / 0.36;   // half width of the glow; the bright core is about beamD across
+  const pull = (P, s) => mul(P, 1 - s / len(P));   // a few mm towards the camera: not hidden by the surface it hits
+  const vtx = (P, a) => out.push(P[0], P[1], P[2], a[0], a[1], a[2], a[3]);
+  for (const g of segs) {
+    let A = g.A, B = g.B;
+    if (A[2] < 0.03 && B[2] < 0.03) continue;
+    const D = sub(B, A);
+    const w = W * (g.w || 1), ia = g.a === undefined ? 1 : g.a;
+    const sA = mul(norm(cross(D, A)), w), sB = mul(norm(cross(D, B)), w);
+    const pa = pull(A, 0.004), pb = pull(B, 0.004);
+    const a0 = [-1, g.u0, 0, ia], a1 = [1, g.u0, 0, ia], b0 = [-1, g.u1, 0, g.fade ? 0 : ia], b1 = [1, g.u1, 0, g.fade ? 0 : ia];
+    const v = [[sub(pa, sA), a0], [add(pa, sA), a1], [add(pb, sB), b1], [sub(pb, sB), b0]];
+    for (const i of [0, 1, 2, 0, 2, 3]) vtx(v[i][0], v[i][1]);
+  }
+  for (const [A, B, C, ia, ib, ic] of sheets || []) {   // the light sheet between neighbouring rays
+    if (A[2] < 0.03 || B[2] < 0.03 || C[2] < 0.03) continue;
+    const k = S.sheet;
+    vtx(pull(A, 0.003), [0, 0, 2, ia * k]); vtx(pull(B, 0.003), [0, 0, 2, ib * k]); vtx(pull(C, 0.003), [0, 0, 2, ic * k]);
+  }
+  for (const fl of flares) {
+    const P = pull(fl.P, 0.012), s = W * fl.s * 1.6;
+    if (P[2] < 0.03) continue;
+    const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (const i of [0, 1, 2, 0, 2, 3]) vtx(add(P, [c[i][0] * s, c[i][1] * s, 0]), [c[i][0], c[i][1], 1, fl.a]);
+  }
+  return new Float32Array(out);
+}
+
+function render(now, DW, DH, beams, upload) {
+  if (glc.width !== DW || glc.height !== DH) { glc.width = DW; glc.height = DH; upload = true; }
+  gl.viewport(0, 0, DW, DH);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  if (upload) try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source); } catch (e) {}
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  gl.useProgram(progVideo.p); gl.uniform1f(progVideo.u.uDark, S.darken / 100);
+  drawArrays(progVideo, new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]), 2, [['aP', 2, 0]]);
+
+  const f = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+  const setK = pr => { gl.useProgram(pr.p); gl.uniform4f(pr.u.uK, f, f, DW / 2, DH / 2); gl.uniform2f(pr.u.uWH, DW, DH); };
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  gl.colorMask(false, false, false, false); gl.depthMask(true);
+  setK(progDepth);
+  const occ = occluders();
+  if (occ.length) drawArrays(progDepth, occ, 3, [['aP', 3, 0]]);
+  gl.colorMask(true, true, true, true); gl.depthMask(false);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  setK(progBeam);
+  gl.uniform1f(progBeam.u.uTime, now / 1000); gl.uniform1f(progBeam.u.uGain, S.gain);
+  const bg = beamGeometry(beams.segs, beams.flares, beams.sheets);
+  if (bg.length) drawArrays(progBeam, bg, 7, [['aP', 3, 0], ['aA', 4, 3]]);
+  gl.depthMask(true); gl.disable(gl.BLEND);
+}
+
+// ---------- overlay: tags, cubes (hidden ones dashed), the selected cube ----------
+let selected = null;
+function projector(DW, DH) {
+  const f = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+  return P => P[2] > 0.02 ? [f * P[0] / P[2] + DW / 2, f * P[1] / P[2] + DH / 2] : null;
+}
+function cubeEdges(tr) {
+  const Z = U, X = tr.X, Y = cross(Z, X), P = (i, j, k) => add(add(add(tr.c, mul(X, i * HALF)), mul(Y, j * HALF)), mul(Z, k * HALF));
+  const v = [P(-1, -1, -1), P(1, -1, -1), P(1, 1, -1), P(-1, 1, -1), P(-1, -1, 1), P(1, -1, 1), P(1, 1, 1), P(-1, 1, 1)];
+  return [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]].map(([a, b]) => [v[a], v[b]]);
+}
+function drawOverlay(DW, DH, now) {
+  if (ov.width !== DW || ov.height !== DH) { ov.width = DW; ov.height = DH; }
+  octx.clearRect(0, 0, DW, DH);
+  const proj = projector(DW, DH), lw = Math.max(1.5, DW / 640);
+  octx.lineWidth = lw; octx.font = `bold ${Math.round(DW / 55)}px system-ui`;
+  if (S.tags) for (const t of lastTags) {
+    if (!t.ok && !S.rejected) continue;
+    octx.strokeStyle = t.ok ? 'rgba(50,255,100,0.5)' : 'rgba(255,85,85,0.5)'; octx.beginPath();
+    t.corners.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
+    const c = t.corners.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
+    octx.fillStyle = t.ok ? 'rgba(50,255,100,0.6)' : 'rgba(255,85,85,0.6)';
+    octx.fillText(t.id + (t.face >= 0 ? ' ' + ['+X', '+Y', '-X', '-Y'][t.face] : ''), c[0] - 10, c[1] + 5);
+  }
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    const hidden = !tr.seenNow, sel = id === selected;
+    const cf = cubeCfg(id);
+    if (cf.role === 'mirror') {   // the mirror's focal length, always: the game is choosing the order
+      const lb = proj(add(tr.c, mul(U, -HALF)));
+      if (lb) { octx.fillStyle = 'rgba(235,210,255,0.85)'; octx.fillText(fLabel(focal(id, cf)), lb[0] - 18, lb[1] + Math.round(DW / 45)); }
+    }
+    if (!(S.tags || hidden || sel)) continue;
+    octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.4)' : 'rgba(120,230,255,0.45)';
+    octx.setLineDash(hidden ? [6, 5] : []); octx.lineWidth = sel ? lw * 2 : lw;
+    octx.beginPath();
+    for (const [a, b] of cubeEdges(tr)) { const pa = proj(a), pb = proj(b); if (pa && pb) { octx.moveTo(...pa); octx.lineTo(...pb); } }
+    octx.stroke(); octx.setLineDash([]);
+    const top = proj(add(tr.c, mul(U, HALF * 1.1)));
+    if (top && (S.tags || sel)) { octx.fillStyle = octx.strokeStyle; octx.fillText(`#${id}`, top[0] - 12, top[1] - 6); }
+    if (sel) {   // arrow: the laser's direction, or the mirror's reflecting side
+      const cfg = cubeCfg(id), base = add(tr.c, mul(U, HALF + S.beamH / 1000));
+      const D = cfg.role === 'laser' ? rotAbout(tr.X, U, cfg.turn * Math.PI / 2)
+        : cfg.role === 'mirror' ? cross(U, rotAbout(tr.X, U, -Math.PI / 4 + cfg.turn * Math.PI / 2)) : null;
+      if (D) {
+        const a = proj(base), b = proj(add(base, mul(D, 0.05)));
+        if (a && b) { octx.strokeStyle = '#ffd24a'; octx.lineWidth = lw * 2.5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
+          octx.fillStyle = '#ffd24a'; octx.beginPath(); octx.arc(b[0], b[1], lw * 4, 0, 7); octx.fill(); }
+      }
+    }
+  }
+  octx.lineWidth = lw;
+}
+
+// ---------- tapping a cube: its role and how its tile is turned ----------
+let lastDims = [1, 1];
+ov.style.pointerEvents = 'auto';
+ov.addEventListener('click', e => {
+  const [DW, DH] = lastDims, r = ov.getBoundingClientRect();
+  const s = Math.min(r.width / DW, r.height / DH), ox = r.left + (r.width - DW * s) / 2, oy = r.top + (r.height - DH * s) / 2;
+  const x = (e.clientX - ox) / s, y = (e.clientY - oy) / s, proj = projector(DW, DH);
+  let best = null, bd = DW * 0.08;
+  for (const [id, tr] of tracks) {
+    if (!tr.confirmed) continue;
+    for (const k of [0, 1]) { const p = proj(add(tr.c, mul(U, HALF * k))); if (p) { const d = Math.hypot(p[0] - x, p[1] - y); if (d < bd) { bd = d; best = id; } } }
+  }
+  if (best === null) { hideCfg(); return; }
+  selected = best; showCfg();
+});
+function showCfg() {
+  const cfg = cubeCfg(selected);
+  $('ccTitle').textContent = `Cube #${selected}`;
+  for (const b of $('ccRole').children) b.classList.toggle('on', b.dataset.r === cfg.role);
+  $('ccSide').checked = !!cfg.oneSide;
+  $('ccF').value = String(focal(selected, cfg));
+  $('ccFL').style.display = cfg.role === 'mirror' ? '' : 'none';
+  $('ccSideL').style.display = cfg.role === 'mirror' ? '' : 'none';
+  $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
+  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan).'
+    : cfg.role === 'mirror' ? (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
+  $('cubeCfg').style.display = 'flex';
+}
+function hideCfg() { selected = null; $('cubeCfg').style.display = 'none'; }
+function setCfg(ch) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('euvMirrors.cubes', CFG); showCfg(); }
+for (const b of $('ccRole').children) b.onclick = () => setCfg({role: b.dataset.r});
+$('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
+$('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
+$('ccF').onchange = () => setCfg({f: +$('ccF').value});
+$('ccClose').onclick = hideCfg;
+
+// ---------- main loop ----------
+let lastT = performance.now(), fps = 0, lastStamp = null, lastSource = null;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!api || !gl || !source) return;
+  const [sw, sh] = srcSize(); if (!sw || !sh) return;
+  const ds = Math.min(1, 1920 / sw), DW = Math.round(sw * ds), DH = Math.round(sh * ds);
+  const pw = Math.min(+S.procw, sw), ph = Math.round(sh * pw / sw);
+  if (procCanvas.width !== pw || procCanvas.height !== ph) { procCanvas.width = pw; procCanvas.height = ph; }
+  lastDims = [DW, DH];
+  // A new picture? Video: its time moved on. Photo: once, then 4x a second (settings may change).
+  const stamp = source === video ? video.currentTime : Math.floor(now / 250);
+  const fresh = stamp !== lastStamp || source !== lastSource || glc.width !== DW;
+  if (fresh) { detectAndTrack(now, pw, ph, DW / pw); lastStamp = stamp; }
+  const beams = traceBeams();
+  render(now, DW, DH, beams, fresh || source !== lastSource);
+  lastSource = source;
+  drawOverlay(DW, DH, now);
+  if (wantShot) { wantShot = false; saveShot(DW, DH); }
+  recordFrame();
+  fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
+  const list = [...tracks].filter(([, t]) => t.confirmed)
+    .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
+  $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length} | ${VERSION}` +
+    (uSeen ? '' : ' | looking for upright cubes...');
+}
+requestAnimationFrame(frame);
