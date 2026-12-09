@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v15 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v16 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -818,7 +818,7 @@ const MASK_PERIOD = 2000, MASK_ROWS = 10, ROW_PITCH = 0.0025;
 const WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN), WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
 const mask = {period: -1, blocked: [], lastT: null};
 const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray, at most 1
-const IMPRINT_FADE = 10;     // s: a fully exposed spot fades away in this time
+const IMPRINT_FADE = 20;     // s: a fully exposed spot fades away in this time
 function maskPattern(n) {     // each ray blocked with even odds; at least one passes and (with 2+ rays) one is blocked
   let b;
   do b = Array.from({length: n}, () => Math.random() < 0.5); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
@@ -1242,12 +1242,14 @@ function drawOverlay(DW, DH, now) {
       const mid = add(add(tr.c, mul(U, HALF + S.beamH / 1000)), mul(N, 0.0015));
       if (dot(N, mid) < 0) {   // its front faces the camera
         const fpx = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+        const span = (MASK_ROWS - 1) / 2 * ROW_PITCH;   // rainbow over the rows: red at the top to violet at the bottom (the beams stay purple)
         for (let kz = 0; kz < WAFER_VBINS; kz++) for (let k = 0; k < WAFER_BINS; k++) {
           const v = dose[kz * WAFER_BINS + k];
           if (v < 0.02) continue;
           const P = add(add(mid, mul(T, -R_MIRROR + (k + 0.5) * WAFER_BIN)), mul(U, -R_MIRROR + (kz + 0.5) * WAFER_VBIN)), q = proj(P);
           if (!q) continue;
-          octx.fillStyle = `rgba(190,90,255,${Math.min(1, v).toFixed(2)})`;   // full after 1 s of light, then fading
+          const zc = -R_MIRROR + (kz + 0.5) * WAFER_VBIN, hue = Math.round(280 * Math.min(1, Math.max(0, (span - zc) / (2 * span))));
+          octx.fillStyle = `hsla(${hue},100%,60%,${Math.min(1, v).toFixed(2)})`;   // full after 1 s of light, then fading
           octx.beginPath(); octx.arc(q[0], q[1], Math.max(1, fpx * 0.0007 / P[2]), 0, 7); octx.fill();
         }
       }
