@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v17 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v18 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -818,7 +818,7 @@ const MASK_PERIOD = 2000, MASK_ROWS = 10, ROW_PITCH = 0.0025;
 const WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN), WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
 const mask = {period: -1, blocked: [], lastT: null};
 const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray, at most 1
-const IMPRINT_FADE = 20;     // s: a fully exposed spot fades away in this time
+const IMPRINT_FADE = 10;     // s: a fully exposed spot fades away in this time
 function maskPattern(n) {     // each ray blocked with even odds; at least one passes and (with 2+ rays) one is blocked
   let b;
   do b = Array.from({length: n}, () => Math.random() < 0.5); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
