@@ -36,6 +36,7 @@
   #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
   #flash.on{animation:flash .35s ease-out}
   @keyframes flash{from{opacity:.6}to{opacity:0}}
+  #toast{position:fixed;top:34px;left:50%;transform:translateX(-50%);max-width:90%;display:none;background:#140a20e6;border:1px solid #7a4ac0;border-radius:10px;padding:8px 14px;color:#e9d4ff;text-align:center;pointer-events:none}
   .hint{color:#bbb;font-size:12px;max-width:240px}
 </style>
 </head>
@@ -44,6 +45,7 @@
 <video id="cam" playsinline muted loop style="display:none"></video>
 <div id="flash"></div>
 <div id="hud">Loading detector...</div>
+<div id="toast"></div>
 
 <div id="cubeCfg">
   <h3 id="ccTitle">Cube</h3>
@@ -53,6 +55,7 @@
     <option value="25">25 mm (concave)</option><option value="40">40 mm</option><option value="50">50 mm</option><option value="75">75 mm</option>
     <option value="100">100 mm</option><option value="150">150 mm</option><option value="200">200 mm</option><option value="300">300 mm</option>
     <option value="0">flat</option><option value="-50">&minus;50 mm (convex)</option><option value="-100">&minus;100 mm</option><option value="-200">&minus;200 mm</option></select></label>
+  <button id="ccClear">Clear imprint</button>
   <label id="ccSideL"><input type="checkbox" id="ccSide"> reflects on one side only</label>
   <div class="hint" id="ccHint"></div>
   <button id="ccClose">Close</button>
@@ -88,6 +91,7 @@
   <label><input id="turned" type="checkbox"> side tags turned</label>
   <label title="Heading from the tags' horizontal edges instead of their pose (better for tags seen face-on)"><input id="edgeYaw" type="checkbox"> heading from tag edges</label>
   <label title="All cubes stand on one flat table: they are drawn and traced at one common height"><input id="flat" type="checkbox"> flat table</label>
+  <label title="Every 2 s the reticle's mask changes: a random part of the rays is blocked, and the source is off for 0.2 s while it changes"><input id="mask" type="checkbox"> reticle pattern</label>
   <label><input id="tags" type="checkbox"> show tags &amp; cubes</label>
   <label title="Also draw tag detections that were rejected (false positives, weak or tilted tags), in red"><input id="rejected" type="checkbox"> show rejected tags</label>
   <label>Resolution <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
@@ -110,6 +114,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

@@ -16,11 +16,11 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v10 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v11 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
-const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, sheet: 0.35, gain: 1, darken: 20, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
+const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, sheet: 0.35, gain: 1, darken: 20, mask: true, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
   margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: true, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -103,6 +103,12 @@ function useSource(el) {
 // 65 degrees, ultra-wide over 100), and the browser may pick either one.
 const FOVS = load('laserMirrors.fovs', {});
 let camKey = null;
+// A message across the top of the picture for a few seconds (the field of view in use, when the camera starts).
+let toastTimer = null;
+function toast(msg, ms) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', ms);
+}
 function setFov(v, persist) {
   S.fov = Math.round(v * 10) / 10; $('fov').value = S.fov;
   document.querySelector('[data-for="fov"]').textContent = S.fov; save('euvMirrors.settings', S);
@@ -179,6 +185,9 @@ async function startCamera() {
     const track = stream.getVideoTracks()[0], st = track.getSettings();
     camKey = `${track.label || st.deviceId || 'camera'}@${st.width}x${st.height}`;
     if (FOVS[camKey]) setFov(FOVS[camKey]);
+    const lens = st.width && st.height ? ` at ${st.width}x${st.height}` : '';
+    toast(FOVS[camKey] ? `Camera FOV ${S.fov}° (calibrated earlier for this camera${lens})`
+      : `Camera FOV ${S.fov}° (not yet calibrated for this camera${lens}: ${S.autoFov ? 'auto FOV fits it once a cube shows two side faces' : 'tap Calibrate FOV'})`, 7000);
     autoFov.pairs = []; autoFov.newPairs = 0;
     listCameras(st.deviceId);
     video.srcObject = stream; video.src = '';
@@ -322,7 +331,7 @@ let tableH = null;
 let layoutFrame = null;   // the last camera -> world fit of the layout (see detectAndTrack)
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); imprints.clear(); U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -698,7 +707,7 @@ function autoFovCollect(dets, pw, ph, now) {
   const r = calibFit(autoFov.pairs), cur = calibError(autoFov.pairs, S.fov);
   if (r.err < 0.75 * cur && Math.abs(r.fov - S.fov) >= 1) {
     setFov(r.fov, true);
-    calibStatus(`Field of view adjusted to ${S.fov}° for this camera`);
+    calibStatus(`Field of view adjusted to ${S.fov}° for this camera`); toast(`Camera FOV fitted: ${S.fov}° (saved for this camera)`, 5000);
     setTimeout(() => { if (!calib) calibStatus(''); }, 6000);
   }
 }
@@ -797,9 +806,22 @@ $('calib').onclick = () => {
 // The reticle is flat; the wafer absorbs what reaches it (its spot is measured, see waferStats).
 const F_DEFAULT = {3: -100, 4: -50, 5: 50, 6: 100};
 let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w: spot width (mm)}
+// The reticle's pattern (Reticle pattern on): every MASK_PERIOD ms a new random part of the rays is
+// blocked at the reticle (the mask changes), and while it changes the source is off (MASK_DARK ms).
+// What lands on a wafer is imprinted on it: its dose along the face, in WAFER_BIN steps, kept until
+// Reset (or Clear imprint on the wafer's panel).
+const MASK_PERIOD = 2000, MASK_DARK = 200, WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN);
+const mask = {period: -1, blocked: [], lastT: null};
+const imprints = new Map();   // wafer id -> Float32Array(WAFER_BINS): dose in seconds of one ray
+function maskPattern(n) {     // each ray blocked with even odds; at least one passes and (with 2+ rays) one is blocked
+  let b;
+  do b = Array.from({length: n}, () => Math.random() < 0.5); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
+  if (n === 1) b = [false];
+  return b;
+}
 const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
 const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${f}` : `f −${-f}`;
-function traceBeams() {
+function traceBeams(now) {
   const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
   const to2 = v => [dot(v, E1), dot(v, E2)];
   const to3 = (p, z) => add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, z));
@@ -865,7 +887,12 @@ function traceBeams() {
   waferStats = new Map();
   for (const m of mirrors) if (m.kind === 'wafer') waferStats.set(m.id, {n: 0, total: nRays * lasers.length, w: 0});
   const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
-  for (const L of lasers) {
+  const dt = mask.lastT === null ? 0 : Math.min(0.1, (now - mask.lastT) / 1000); mask.lastT = now;
+  const useMask = S.mask && mirrors.some(m => m.kind === 'reticle');
+  const period = Math.floor(now / MASK_PERIOD);
+  if (period !== mask.period || mask.blocked.length !== nRays) { mask.period = period; mask.blocked = maskPattern(nRays); }
+  const dark = useMask && now - period * MASK_PERIOD < MASK_DARK;   // the reticle is being changed: source off
+  for (const L of dark ? [] : lasers) {
     // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
     // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
     // past the mirror and may meet other mirrors.
@@ -911,6 +938,7 @@ function traceBeams() {
         }
         if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
         hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
+        if (m.kind === 'reticle' && useMask && mask.blocked[i]) break;   // the mask is dark here: blocked
         const k = 2 * d2(d, best.n);
         d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
         p = best.q; z = m.z; last = m;
@@ -966,6 +994,9 @@ function traceBeams() {
   for (const [m, ss] of wHits) {   // the spot on the wafer: how many rays, and how wide (the game: a sharp focus)
     const st = waferStats.get(m.id);
     st.n = ss.length; st.w = (Math.max(...ss) - Math.min(...ss)) * 1000;
+    if (!imprints.has(m.id)) imprints.set(m.id, new Float32Array(WAFER_BINS));
+    const dose = imprints.get(m.id);
+    for (const sv of ss) { const k = Math.floor((sv + R_MIRROR) / WAFER_BIN); if (k >= 0 && k < WAFER_BINS) dose[k] += dt; }
   }
   return {segs, flares, sheets};
 }
@@ -1176,6 +1207,21 @@ function drawOverlay(DW, DH, now) {
       if (ws && ws.n) text += ` ${ws.n}/${ws.total} rays` + (ws.n > 1 ? `, ${ws.w.toFixed(1)} mm` : '');
       if (lb) { octx.fillStyle = cf.role === 'mirror' ? 'rgba(235,210,255,0.85)' : 'rgba(255,225,140,0.9)'; octx.fillText(text, lb[0] - 18, lb[1] + Math.round(DW / 45)); }
     }
+    const dose = cf.role === 'wafer' && imprints.get(id);
+    if (dose) {   // the imprint: where rays landed on the wafer's face, darker purple the longer they were exposed
+      const T = rotAbout(tr.X, U, discAngle(cf.role) + cf.turn * Math.PI / 2), N = cross(U, T);
+      const mid = add(add(tr.c, mul(U, HALF + S.beamH / 1000)), mul(N, 0.0015));
+      if (dot(N, mid) < 0) {   // its front faces the camera
+        const fpx = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+        for (let k = 0; k < WAFER_BINS; k++) {
+          if (dose[k] < 0.02) continue;
+          const P = add(mid, mul(T, -R_MIRROR + (k + 0.5) * WAFER_BIN)), q = proj(P);
+          if (!q) continue;
+          octx.fillStyle = `rgba(190,90,255,${(0.25 + 0.75 * (1 - Math.exp(-dose[k] / 0.8))).toFixed(2)})`;
+          octx.beginPath(); octx.arc(q[0], q[1], Math.max(1, fpx * 0.0007 / P[2]), 0, 7); octx.fill();
+        }
+      }
+    }
     if (!(S.tags || hidden || sel)) continue;
     octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.4)' : 'rgba(120,230,255,0.45)';
     octx.setLineDash(hidden ? [6, 5] : []); octx.lineWidth = sel ? lw * 2 : lw;
@@ -1222,9 +1268,10 @@ function showCfg() {
   $('ccFL').style.display = cfg.role === 'mirror' ? '' : 'none';
   $('ccSideL').style.display = cfg.role === 'mirror' || cfg.role === 'reticle' ? '' : 'none';
   $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
+  $('ccClear').style.display = cfg.role === 'wafer' ? '' : 'none';
   $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan).'
-    : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it; the label shows how many rays land on it and how wide the spot is.'
-    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror (the mask). ' : '') +
+    : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it and keeps its imprint; the label shows how many rays land on it and how wide the spot is.'
+    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror with a mask: with Reticle pattern on, the mask changes every 2 s (the source is off meanwhile) and blocks a random part of the rays. ' : '') +
       (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
   $('cubeCfg').style.display = 'flex';
 }
@@ -1235,6 +1282,7 @@ $('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
 $('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
 $('ccF').onchange = () => setCfg({f: +$('ccF').value});
 $('ccClose').onclick = hideCfg;
+$('ccClear').onclick = () => imprints.delete(selected);
 
 // ---------- main loop ----------
 let lastT = performance.now(), fps = 0, lastStamp = null, lastSource = null;
@@ -1250,7 +1298,7 @@ function frame(now) {
   const stamp = source === video ? video.currentTime : Math.floor(now / 250);
   const fresh = stamp !== lastStamp || source !== lastSource || glc.width !== DW;
   if (fresh) { detectAndTrack(now, pw, ph, DW / pw); lastStamp = stamp; }
-  const beams = traceBeams();
+  const beams = traceBeams(now);
   render(now, DW, DH, beams, fresh || source !== lastSource);
   lastSource = source;
   drawOverlay(DW, DH, now);
