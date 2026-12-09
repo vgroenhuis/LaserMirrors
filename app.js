@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v19 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v20 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -671,7 +671,8 @@ function tagShouldShow(tr, id, cam) {
       if (id2 === id || !t2.confirmed || t2.c[2] > fc[2]) continue;
       const role = cubeCfg(id2).role, up = HALF + S.beamH / 1000;
       const parts = [[t2.c, 0.035]];
-      if (DISC_ROLES.has(role)) parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
+      if (role === 'reticle') parts.push([add(t2.c, mul(U, up + 0.005)), 0.03], [add(t2.c, mul(U, (HALF + up) / 2)), 0.024]);   // the mask: a 40 mm square from 5 to 45 mm above the tile, wider and higher than the disc
+      else if (DISC_ROLES.has(role)) parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
       else if (role === 'laser') parts.push([add(t2.c, mul(U, HALF + 0.018)), 0.03]);
       for (const [P, r] of parts) {
         if (P[2] < 0.03) continue;
