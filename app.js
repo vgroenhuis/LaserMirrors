@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v11 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v12 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -808,11 +808,16 @@ const F_DEFAULT = {3: -100, 4: -50, 5: 50, 6: 100};
 let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w: spot width (mm)}
 // The reticle's pattern (Reticle pattern on): every MASK_PERIOD ms a new random part of the rays is
 // blocked at the reticle (the mask changes), and while it changes the source is off (MASK_DARK ms).
-// What lands on a wafer is imprinted on it: its dose along the face, in WAFER_BIN steps, kept until
-// Reset (or Clear imprint on the wafer's panel).
-const MASK_PERIOD = 2000, MASK_DARK = 200, WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN);
+// Each exposure the reticle also tilts the light up or down a little, so that it lands on the wafer
+// in the next of MASK_ROWS rows (ROW_PITCH apart, top to bottom, then again): over the exposures the
+// pattern is printed row by row, as a scanner steps the wafer. The tilt is set per ray so its row
+// lands at the same height whatever the path's length after the reticle.
+// What lands on a wafer is imprinted on it: its dose over the face, in WAFER_BIN (along) by
+// WAFER_VBIN (up) cells, kept until Reset (or Clear imprint on the wafer's panel).
+const MASK_PERIOD = 2000, MASK_DARK = 200, MASK_ROWS = 10, ROW_PITCH = 0.0025;
+const WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN), WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
 const mask = {period: -1, blocked: [], lastT: null};
-const imprints = new Map();   // wafer id -> Float32Array(WAFER_BINS): dose in seconds of one ray
+const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray
 function maskPattern(n) {     // each ray blocked with even odds; at least one passes and (with 2+ rays) one is blocked
   let b;
   do b = Array.from({length: n}, () => Math.random() < 0.5); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
@@ -883,7 +888,7 @@ function traceBeams(now) {
   // seen from behind, the disc hides it.
   const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
   const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
-  const wHits = new Map();   // wafer -> offsets along its face of the rays landing on it
+  const wHits = new Map();   // wafer -> [offset along its face, height above its centre] of the rays landing on it
   waferStats = new Map();
   for (const m of mirrors) if (m.kind === 'wafer') waferStats.set(m.id, {n: 0, total: nRays * lasers.length, w: 0});
   const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
@@ -892,6 +897,7 @@ function traceBeams(now) {
   const period = Math.floor(now / MASK_PERIOD);
   if (period !== mask.period || mask.blocked.length !== nRays) { mask.period = period; mask.blocked = maskPattern(nRays); }
   const dark = useMask && now - period * MASK_PERIOD < MASK_DARK;   // the reticle is being changed: source off
+  const row = ((period % MASK_ROWS) + MASK_ROWS) % MASK_ROWS, rowOff = useMask ? ((MASK_ROWS - 1) / 2 - row) * ROW_PITCH : 0;
   for (const L of dark ? [] : lasers) {
     // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
     // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
@@ -905,6 +911,7 @@ function traceBeams(now) {
       // pA/pB: how far a ray's ends are drawn towards the camera, so a disc does not hide light on its lit side;
       // on a disc seen from behind they are pushed back instead, or the rays would show through it
       const path = [];
+      let viaRet = false;   // reflected by the reticle: tilted towards this exposure's row
       for (let bounce = 0; bounce < 30; bounce++) {
         let best = null;
         for (const m of mirrors) {
@@ -931,19 +938,37 @@ function traceBeams(now) {
         pA = pB;
         const hm = hits.get(m) || [0, 0, m.z, 0, d2(d, m.N) < 0 ? 1 : -1];
         if (m.kind === 'wafer') {   // the end of the light path: absorbed, its spot measured
+          const dz = viaRet ? rowOff : 0;
+          if (viaRet) { hm[2] = m.z + dz; path.waf = true; }
           hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
           if (!wHits.has(m)) wHits.set(m, []);
-          wHits.get(m).push(best.s);
+          if (best.s * best.s + dz * dz <= R_MIRROR * R_MIRROR) wHits.get(m).push([best.s, dz]);
           break;
         }
         if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
         hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
         if (m.kind === 'reticle' && useMask && mask.blocked[i]) break;   // the mask is dark here: blocked
+        if (m.kind === 'reticle' && useMask && !viaRet) { viaRet = true; path.ret = path.length; }
         const k = 2 * d2(d, best.n);
         d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
         p = best.q; z = m.z; last = m;
       }
       paths.push(path);
+    }
+    // The reticle's tilt: after it, a ray climbs (or sinks) evenly along its path, reaching its row's
+    // height at the wafer; a ray that misses the wafer climbs as steeply as those that hit it.
+    const segLen = g => Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
+    const after = path => path.slice(path.ret).reduce((l, g) => l + segLen(g), 0);
+    const wl = paths.filter(pp => pp.waf && pp.ret !== undefined).map(after);
+    const lRef = wl.length ? wl.reduce((x, y) => x + y) / wl.length : 0.2;
+    for (const path of paths) {
+      if (path.ret === undefined || !rowOff) continue;
+      const k = rowOff / (path.waf ? after(path) || lRef : lRef);
+      let c = 0;
+      for (let j = path.ret; j < path.length; j++) {
+        const g = path[j], l = segLen(g);
+        g.za += k * c; c += l; g.zb += k * c;
+      }
     }
     for (const [m, [x, y, z, n, side]] of hits) {
       const P = to3([x / n, y / n], z);
@@ -993,10 +1018,13 @@ function traceBeams(now) {
   }
   for (const [m, ss] of wHits) {   // the spot on the wafer: how many rays, and how wide (the game: a sharp focus)
     const st = waferStats.get(m.id);
-    st.n = ss.length; st.w = (Math.max(...ss) - Math.min(...ss)) * 1000;
-    if (!imprints.has(m.id)) imprints.set(m.id, new Float32Array(WAFER_BINS));
+    st.n = ss.length; st.w = ss.length ? (Math.max(...ss.map(x => x[0])) - Math.min(...ss.map(x => x[0]))) * 1000 : 0;
+    if (!imprints.has(m.id)) imprints.set(m.id, new Float32Array(WAFER_VBINS * WAFER_BINS));
     const dose = imprints.get(m.id);
-    for (const sv of ss) { const k = Math.floor((sv + R_MIRROR) / WAFER_BIN); if (k >= 0 && k < WAFER_BINS) dose[k] += dt; }
+    for (const [sv, zv] of ss) {
+      const k = Math.floor((sv + R_MIRROR) / WAFER_BIN), kz = Math.floor((zv + R_MIRROR) / WAFER_VBIN);
+      if (k >= 0 && k < WAFER_BINS && kz >= 0 && kz < WAFER_VBINS) dose[kz * WAFER_BINS + k] += dt;
+    }
   }
   return {segs, flares, sheets};
 }
@@ -1213,11 +1241,12 @@ function drawOverlay(DW, DH, now) {
       const mid = add(add(tr.c, mul(U, HALF + S.beamH / 1000)), mul(N, 0.0015));
       if (dot(N, mid) < 0) {   // its front faces the camera
         const fpx = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
-        for (let k = 0; k < WAFER_BINS; k++) {
-          if (dose[k] < 0.02) continue;
-          const P = add(mid, mul(T, -R_MIRROR + (k + 0.5) * WAFER_BIN)), q = proj(P);
+        for (let kz = 0; kz < WAFER_VBINS; kz++) for (let k = 0; k < WAFER_BINS; k++) {
+          const v = dose[kz * WAFER_BINS + k];
+          if (v < 0.02) continue;
+          const P = add(add(mid, mul(T, -R_MIRROR + (k + 0.5) * WAFER_BIN)), mul(U, -R_MIRROR + (kz + 0.5) * WAFER_VBIN)), q = proj(P);
           if (!q) continue;
-          octx.fillStyle = `rgba(190,90,255,${(0.25 + 0.75 * (1 - Math.exp(-dose[k] / 0.8))).toFixed(2)})`;
+          octx.fillStyle = `rgba(190,90,255,${(0.25 + 0.75 * (1 - Math.exp(-v / 0.8))).toFixed(2)})`;
           octx.beginPath(); octx.arc(q[0], q[1], Math.max(1, fpx * 0.0007 / P[2]), 0, 7); octx.fill();
         }
       }
