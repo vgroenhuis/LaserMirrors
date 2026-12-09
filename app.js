@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v14 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v15 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -813,11 +813,12 @@ let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w
 // pattern is printed row by row, as a scanner steps the wafer. The tilt is set per ray so its row
 // lands at the same height whatever the path's length after the reticle.
 // What lands on a wafer is imprinted on it: its dose over the face, in WAFER_BIN (along) by
-// WAFER_VBIN (up) cells, kept until Reset (or Clear imprint on the wafer's panel).
+// WAFER_VBIN (up) cells; it fades away in IMPRINT_FADE seconds (or at once with Reset, or Clear imprint on the wafer's panel).
 const MASK_PERIOD = 2000, MASK_ROWS = 10, ROW_PITCH = 0.0025;
 const WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN), WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
 const mask = {period: -1, blocked: [], lastT: null};
-const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray
+const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray, at most 1
+const IMPRINT_FADE = 10;     // s: a fully exposed spot fades away in this time
 function maskPattern(n) {     // each ray blocked with even odds; at least one passes and (with 2+ rays) one is blocked
   let b;
   do b = Array.from({length: n}, () => Math.random() < 0.5); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
@@ -1015,6 +1016,7 @@ function traceBeams(now) {
       }
     }
   }
+  for (const dose of imprints.values()) for (let k = 0; k < dose.length; k++) if (dose[k] > 0) dose[k] = Math.max(0, dose[k] - dt / IMPRINT_FADE);   // the imprint fades
   for (const [m, ss] of wHits) {   // the spot on the wafer: how many rays, and how wide (the game: a sharp focus)
     const st = waferStats.get(m.id);
     st.n = ss.length; st.w = ss.length ? (Math.max(...ss.map(x => x[0])) - Math.min(...ss.map(x => x[0]))) * 1000 : 0;
@@ -1022,7 +1024,7 @@ function traceBeams(now) {
     const dose = imprints.get(m.id);
     for (const [sv, zv] of ss) {
       const k = Math.floor((sv + R_MIRROR) / WAFER_BIN), kz = Math.floor((zv + R_MIRROR) / WAFER_VBIN);
-      if (k >= 0 && k < WAFER_BINS && kz >= 0 && kz < WAFER_VBINS) dose[kz * WAFER_BINS + k] += dt;
+      if (k >= 0 && k < WAFER_BINS && kz >= 0 && kz < WAFER_VBINS) dose[kz * WAFER_BINS + k] = Math.min(1, dose[kz * WAFER_BINS + k] + dt);
     }
   }
   return {segs, flares, sheets};
@@ -1245,7 +1247,7 @@ function drawOverlay(DW, DH, now) {
           if (v < 0.02) continue;
           const P = add(add(mid, mul(T, -R_MIRROR + (k + 0.5) * WAFER_BIN)), mul(U, -R_MIRROR + (kz + 0.5) * WAFER_VBIN)), q = proj(P);
           if (!q) continue;
-          octx.fillStyle = `rgba(190,90,255,${(0.25 + 0.75 * (1 - Math.exp(-v / 0.8))).toFixed(2)})`;
+          octx.fillStyle = `rgba(190,90,255,${Math.min(1, v).toFixed(2)})`;   // full after 1 s of light, then fading
           octx.beginPath(); octx.arc(q[0], q[1], Math.max(1, fpx * 0.0007 / P[2]), 0, 7); octx.fill();
         }
       }
