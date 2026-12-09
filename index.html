@@ -91,7 +91,7 @@
   <label><input id="turned" type="checkbox"> side tags turned</label>
   <label title="Heading from the tags' horizontal edges instead of their pose (better for tags seen face-on)"><input id="edgeYaw" type="checkbox"> heading from tag edges</label>
   <label title="All cubes stand on one flat table: they are drawn and traced at one common height"><input id="flat" type="checkbox"> flat table</label>
-  <label title="Every 2 s the reticle's mask changes: a random part of the rays is blocked, and the source is off for 0.2 s while it changes"><input id="mask" type="checkbox"> reticle pattern</label>
+  <label title="Every 2 s the reticle's mask changes: a random part of the rays is blocked, and the light moves to the next row on the wafer"><input id="mask" type="checkbox"> reticle pattern</label>
   <label><input id="tags" type="checkbox"> show tags &amp; cubes</label>
   <label title="Also draw tag detections that were rejected (false positives, weak or tilted tags), in red"><input id="rejected" type="checkbox"> show rejected tags</label>
   <label>Resolution <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
@@ -114,6 +114,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

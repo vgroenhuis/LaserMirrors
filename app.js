@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v12 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v13 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -807,14 +807,14 @@ $('calib').onclick = () => {
 const F_DEFAULT = {3: -100, 4: -50, 5: 50, 6: 100};
 let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w: spot width (mm)}
 // The reticle's pattern (Reticle pattern on): every MASK_PERIOD ms a new random part of the rays is
-// blocked at the reticle (the mask changes), and while it changes the source is off (MASK_DARK ms).
+// blocked at the reticle (the mask changes); the source stays on.
 // Each exposure the reticle also tilts the light up or down a little, so that it lands on the wafer
 // in the next of MASK_ROWS rows (ROW_PITCH apart, top to bottom, then again): over the exposures the
 // pattern is printed row by row, as a scanner steps the wafer. The tilt is set per ray so its row
 // lands at the same height whatever the path's length after the reticle.
 // What lands on a wafer is imprinted on it: its dose over the face, in WAFER_BIN (along) by
 // WAFER_VBIN (up) cells, kept until Reset (or Clear imprint on the wafer's panel).
-const MASK_PERIOD = 2000, MASK_DARK = 200, MASK_ROWS = 10, ROW_PITCH = 0.0025;
+const MASK_PERIOD = 2000, MASK_ROWS = 10, ROW_PITCH = 0.0025;
 const WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN), WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
 const mask = {period: -1, blocked: [], lastT: null};
 const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray
@@ -896,9 +896,8 @@ function traceBeams(now) {
   const useMask = S.mask && mirrors.some(m => m.kind === 'reticle');
   const period = Math.floor(now / MASK_PERIOD);
   if (period !== mask.period || mask.blocked.length !== nRays) { mask.period = period; mask.blocked = maskPattern(nRays); }
-  const dark = useMask && now - period * MASK_PERIOD < MASK_DARK;   // the reticle is being changed: source off
   const row = ((period % MASK_ROWS) + MASK_ROWS) % MASK_ROWS, rowOff = useMask ? ((MASK_ROWS - 1) / 2 - row) * ROW_PITCH : 0;
-  for (const L of dark ? [] : lasers) {
+  for (const L of lasers) {
     // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
     // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
     // past the mirror and may meet other mirrors.
@@ -1300,7 +1299,7 @@ function showCfg() {
   $('ccClear').style.display = cfg.role === 'wafer' ? '' : 'none';
   $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan).'
     : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it and keeps its imprint; the label shows how many rays land on it and how wide the spot is.'
-    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror with a mask: with Reticle pattern on, the mask changes every 2 s (the source is off meanwhile) and blocks a random part of the rays. ' : '') +
+    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror with a mask: with Reticle pattern on, the mask changes every 2 s and blocks a random part of the rays. ' : '') +
       (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
   $('cubeCfg').style.display = 'flex';
 }
