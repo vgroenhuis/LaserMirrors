@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v16 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v17 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -1315,6 +1315,32 @@ $('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
 $('ccF').onchange = () => setCfg({f: +$('ccF').value});
 $('ccClose').onclick = hideCfg;
 $('ccClear').onclick = () => imprints.delete(selected);
+
+// ---------- pull down to refresh ----------
+// The page does not scroll (the picture fills it), so the browser's own pull-to-refresh never starts:
+// one finger dragged down over the picture by PULL_PX reloads the page (the newest version).
+const PULL_PX = 140;
+let pull = null;   // {x, y} where the drag started
+const pullEl = $('pull');
+function pullShow(dy) {
+  if (dy <= 10) { pullEl.style.display = 'none'; return; }
+  pullEl.style.display = 'block';
+  pullEl.style.transform = `translate(-50%, ${Math.min(dy, PULL_PX * 1.3) * 0.6}px)`;
+  pullEl.textContent = dy >= PULL_PX ? '\u21BB Release to refresh' : '\u2193 Pull down to refresh';
+  pullEl.style.opacity = Math.min(1, dy / PULL_PX).toFixed(2);
+}
+ov.addEventListener('touchstart', e => { pull = e.touches.length === 1 ? {x: e.touches[0].clientX, y: e.touches[0].clientY, dy: 0} : null; if (!pull) pullShow(0); }, {passive: true});
+ov.addEventListener('touchmove', e => {
+  if (!pull || e.touches.length !== 1) { pull = null; pullShow(0); return; }
+  const dx = e.touches[0].clientX - pull.x; pull.dy = e.touches[0].clientY - pull.y;
+  if (Math.abs(dx) > pull.dy) { pullShow(0); return; }   // sideways, not a pull
+  pullShow(pull.dy);
+}, {passive: true});
+ov.addEventListener('touchend', () => {
+  const go = pull && pull.dy >= PULL_PX; pull = null;
+  if (go) { pullEl.textContent = '\u21BB Refreshing...'; location.reload(); } else pullShow(0);
+});
+ov.addEventListener('touchcancel', () => { pull = null; pullShow(0); });
 
 // ---------- main loop ----------
 let lastT = performance.now(), fps = 0, lastStamp = null, lastSource = null;
