@@ -16,15 +16,16 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v18 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v19 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
 const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, sheet: 0.35, gain: 1, darken: 20, mask: true, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
-  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: true, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
+  margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: false, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('euvMirrors.settings', DEFAULTS);
+if (!S.autoFovOff) { S.autoFov = false; S.autoFovOff = true; save('euvMirrors.settings', S); }   // auto FOV is off by default now, also where it was saved on
 // The standard set of cubes: #0 the source, #1 the wafer (where the light should end), #2 the
 // reticle (the mask: a flat mirror, reflecting on its front only), #3-#6 curved mirrors (focal
 // lengths in F_DEFAULT below); any other id is a mirror too.
