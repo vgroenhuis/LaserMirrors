@@ -39,14 +39,16 @@ A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidd
 
 A variant modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging source and every mirror cube carries a (virtual) spherical mirror with its own focal length, so the order of the mirrors shapes the beam - focus it, spread it, collimate it.
 
-- Tap a mirror cube to pick its *Focal length*: 25-300 mm concave (focusing), flat, or -50 to -200 mm convex (spreading). Defaults differ per cube (#1 100 mm, #2 50, #3 150, #4 -100, ...). The focal length is written under each mirror.
+- **Cubes:** #0 the source ([laser holder](https://closer.ram.eemcs.utwente.nl/cad-generators/game-tiles.html)), #1 the **wafer** (wafer holder: the disc stands along Y and faces +X), #2 the **reticle** (mask holder: a flat mirror on the diagonal with the mask in front, reflecting on its front only), #3-#6 curved mirrors (mirror holder) of focal length #3 -100 mm, #4 -50 mm, #5 +50 mm, #6 +100 mm. Other ids are mirrors of 100 mm.
+- The goal: bring the light from the source over the reticle onto the wafer, in a sharp spot. The wafer takes in what reaches it; the label under it shows how many rays land on it and how wide the spot is (mm). The mask's hole pattern is not modelled: the reticle reflects over its whole disc.
+- Tap a cube to change its role (laser, mirror, reticle, wafer, ignore) or, for a mirror, its *Focal length*: 25-300 mm concave (focusing), flat, or -50 to -200 mm convex (spreading). The focal length is written under each mirror.
 - *Divergence* is the half angle of the source's fan, *Rays* the number of rays in it, *Ray width* their glow, *Fill* the light between them (brighter where the fan is narrow, so a focus glows).
 - The fan is traced in the table plane, every ray on its own: it reflects off the spherical surface of the first disc it meets, at its own hit point. A fan that falls only partly on a mirror splits: part is reflected, the rest runs on past the mirror and may meet other mirrors. There is no mirror snap here (the beam goes exactly where the tag poses say).
 - Settings and cube setups are kept apart from the laser version (it starts from the laser version's cube roles and turns); the camera's field of view is shared.
 
 ## Version
 
-The version (e.g. `EUV v5 (2026-12-04)`, or `v24 (2026-12-04)` for the laser version) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v10 (2026-12-09)`, or `v24 (2026-12-04)` for the laser version) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

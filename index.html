@@ -30,7 +30,7 @@
   #start a.home:not(.alt){position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
   #cubeCfg{position:fixed;right:12px;top:40px;background:#140a20ee;border:1px solid #7a4ac0;border-radius:10px;padding:10px 14px;display:none;flex-direction:column;gap:8px;min-width:200px}
   #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
-  #cubeCfg .seg{display:flex;gap:4px}
+  #cubeCfg .seg{display:flex;gap:4px;flex-wrap:wrap}
   #cubeCfg .seg button.on{background:#8a4cff;color:#fff;border-color:#8a4cff}
   #rec.on{background:#c0203a;color:#fff;border-color:#c0203a}
   #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
@@ -47,7 +47,7 @@
 
 <div id="cubeCfg">
   <h3 id="ccTitle">Cube</h3>
-  <div class="seg" id="ccRole"><button data-r="laser">Laser</button><button data-r="mirror">Mirror</button><button data-r="none">Ignore</button></div>
+  <div class="seg" id="ccRole"><button data-r="laser">Laser</button><button data-r="mirror">Mirror</button><button data-r="reticle">Reticle</button><button data-r="wafer">Wafer</button><button data-r="none">Ignore</button></div>
   <button id="ccTurn">Turn tile 90&deg;</button>
   <label id="ccFL" title="Spherical mirror: concave (positive) focuses, convex (negative) spreads">Focal length <select id="ccF">
     <option value="25">25 mm (concave)</option><option value="40">40 mm</option><option value="50">50 mm</option><option value="75">75 mm</option>
@@ -101,7 +101,7 @@
 <div id="start">
   <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
   <h1>EUV Mirrors AR</h1>
-  <p>Like the mirrors in an EUV lithography machine: a diverging source and curved mirrors of different focal lengths. Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm): cube #0 is the source, the others carry mirrors. Rearrange them to shape the beam: focus it, spread it, fold it.</p>
+  <p>Like the mirrors in an EUV lithography machine: a diverging source and curved mirrors of different focal lengths. Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm): cube #0 is the source, #1 the wafer, #2 the reticle (a flat mirror), #3&ndash;#6 curved mirrors (f &minus;100, &minus;50, +50, +100&nbsp;mm). Rearrange them to bring the light from the source over the reticle onto the wafer, in a sharp spot.</p>
   <div class="btns"><button id="go">Start camera</button><button id="goFile">Open video/photo</button></div>
   <div id="ver" class="hint"></div>
   <a class="home alt" href="laser/">Laser version (straight beam, flat mirrors)</a>
@@ -110,6 +110,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

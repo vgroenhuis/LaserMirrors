@@ -11,12 +11,12 @@
 // square on each face. The laser holder's beam leaves the front face of its housing (19.5 mm from
 // the tile's centre) along the tile's +X, 20 mm above the tile top; a mirror holder keeps a 40 mm
 // disc upright along the tile's diagonal with its centre 20 mm above the tile top. Defaults: the
-// laser points along the cube's +X, a mirror reflects on its side facing (+X +Y)/sqrt(2).
+// laser points along the cube's +X, a mirror (and the reticle) reflects on its side facing (+X +Y)/sqrt(2), the wafer faces +X.
 
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v9 (2026-12-04)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v10 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -25,8 +25,22 @@ const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, sheet: 0.35, g
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('euvMirrors.settings', DEFAULTS);
-const CFG = load('euvMirrors.cubes', load('laserMirrors.cubes', {}));   // starts from the laser app's cube setup (roles, turns)   // id -> {role: 'laser'|'mirror'|'none', turn: 0..3, oneSide}
-const cubeCfg = id => CFG[id] || {role: id === 0 ? 'laser' : 'mirror', turn: 0, oneSide: id !== 0};
+// The standard set of cubes: #0 the source, #1 the wafer (where the light should end), #2 the
+// reticle (the mask: a flat mirror, reflecting on its front only), #3-#6 curved mirrors (focal
+// lengths in F_DEFAULT below); any other id is a mirror too.
+const ROLE_DEFAULT = {0: 'laser', 1: 'wafer', 2: 'reticle'};
+const defRole = id => ROLE_DEFAULT[id] || 'mirror';
+// A 40 mm disc standing upright in a slotted cradle (CAD generators, game tiles): the mirror holder
+// and the mask holder (reticle: the mirror with a mask in front) have it on the diagonal, facing
+// (+X +Y); the wafer holder has it along Y, facing +X. discAngle: the disc's tangent from +X.
+const DISC_ROLES = new Set(['mirror', 'reticle', 'wafer']);
+const discAngle = role => role === 'wafer' ? -Math.PI / 2 : -Math.PI / 4;
+const CFG = load('euvMirrors.cubes', load('laserMirrors.cubes', {}));   // starts from the laser app's cube setup (roles, turns)   // id -> {role: 'laser'|'mirror'|'reticle'|'wafer'|'none', turn: 0..3, oneSide, f}
+if (CFG._v !== 2) {   // the standard set changed (cubes #0-#6): their roles and focal lengths start afresh, turns are kept
+  for (const k of Object.keys(CFG)) if (+k <= 6 && CFG[k]) { CFG[k] = Object.assign({}, CFG[k], {role: defRole(+k)}); delete CFG[k].f; if (+k === 2) CFG[k].oneSide = true; }
+  CFG._v = 2; save('euvMirrors.cubes', CFG);
+}
+const cubeCfg = id => CFG[id] || {role: defRole(id), turn: 0, oneSide: id !== 0};
 
 for (const k of Object.keys(DEFAULTS)) {
   const el = $(k); if (!el) continue;
@@ -647,7 +661,7 @@ function tagShouldShow(tr, id, cam) {
       if (id2 === id || !t2.confirmed || t2.c[2] > fc[2]) continue;
       const role = cubeCfg(id2).role, up = HALF + S.beamH / 1000;
       const parts = [[t2.c, 0.035]];
-      if (role === 'mirror') parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
+      if (DISC_ROLES.has(role)) parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
       else if (role === 'laser') parts.push([add(t2.c, mul(U, HALF + 0.018)), 0.03]);
       for (const [P, r] of parts) {
         if (P[2] < 0.03) continue;
@@ -780,7 +794,9 @@ $('calib').onclick = () => {
 // < 0 convex, 0 flat), radius of curvature 2f, its centre of curvature on the reflecting side.
 // The source sends a fan of rays (Divergence, half angle) in the table plane; each ray is traced
 // on its own, reflecting off the spherical surface at its own hit point (see traceBeams).
-const F_DEFAULT = {1: 100, 2: 50, 3: 150, 4: -100, 5: 75, 6: 200, 7: -50, 8: 120, 9: 60};
+// The reticle is flat; the wafer absorbs what reaches it (its spot is measured, see waferStats).
+const F_DEFAULT = {3: -100, 4: -50, 5: 50, 6: 100};
+let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w: spot width (mm)}
 const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
 const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${f}` : `f −${-f}`;
 function traceBeams() {
@@ -794,10 +810,11 @@ function traceBeams() {
     const cfg = cubeCfg(id);
     const X2 = to2(tr.X), a0 = Math.atan2(X2[1], X2[0]);
     const el = {id, p: to2(tr.c), z: dot(tr.c, U) + beamUp, cfg};
-    if (cfg.role === 'mirror') {
-      const a = a0 - Math.PI / 4 + cfg.turn * Math.PI / 2;
+    if (DISC_ROLES.has(cfg.role)) {
+      const a = a0 + discAngle(cfg.role) + cfg.turn * Math.PI / 2;
       el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
-      const f = focal(id, cfg) / 1000;
+      el.kind = cfg.role;
+      const f = cfg.role === 'mirror' ? focal(id, cfg) / 1000 : 0;
       el.R = Math.abs(f) > 1e-4 ? 2 * f : 0;
       if (el.R) el.C = [el.p[0] + el.N[0] * el.R, el.p[1] + el.N[1] * el.R];
       mirrors.push(el);
@@ -844,6 +861,9 @@ function traceBeams() {
   // seen from behind, the disc hides it.
   const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
   const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
+  const wHits = new Map();   // wafer -> offsets along its face of the rays landing on it
+  waferStats = new Map();
+  for (const m of mirrors) if (m.kind === 'wafer') waferStats.set(m.id, {n: 0, total: nRays * lasers.length, w: 0});
   const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
   for (const L of lasers) {
     // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
@@ -882,8 +902,15 @@ function traceBeams() {
         const pB = seen(to3(best.q, m.z), m, d2(d, m.N) < 0 ? 1 : -1) ? 0.004 : -0.003;
         path.push({A: p, B: best.q, za: z, zb: m.z, key, pa: pA, pb: pB});
         pA = pB;
+        const hm = hits.get(m) || [0, 0, m.z, 0, d2(d, m.N) < 0 ? 1 : -1];
+        if (m.kind === 'wafer') {   // the end of the light path: absorbed, its spot measured
+          hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
+          if (!wHits.has(m)) wHits.set(m, []);
+          wHits.get(m).push(best.s);
+          break;
+        }
         if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
-        const hm = hits.get(m) || [0, 0, m.z, 0, d2(d, m.N) < 0 ? 1 : -1]; hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
+        hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
         const k = 2 * d2(d, best.n);
         d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
         p = best.q; z = m.z; last = m;
@@ -892,7 +919,7 @@ function traceBeams() {
     }
     for (const [m, [x, y, z, n, side]] of hits) {
       const P = to3([x / n, y / n], z);
-      if (seen(P, m, side)) flares.push({P, s: 1.1, a: 0.7 * Math.min(1, 2 * n / nRays + 0.2)});
+      if (seen(P, m, side)) flares.push({P, s: m.kind === 'wafer' ? 1.4 : 1.1, a: (m.kind === 'wafer' ? 1 : 0.7) * Math.min(1, 2 * n / nRays + 0.2)});
     }
     for (const path of paths) {
       let u = 0;
@@ -935,6 +962,10 @@ function traceBeams() {
         } else quad(g.A, h.A, g.B, h.B, g.za, g.zb, 1, 1, g.pa, h.pa, g.pb, h.pb);
       }
     }
+  }
+  for (const [m, ss] of wHits) {   // the spot on the wafer: how many rays, and how wide (the game: a sharp focus)
+    const st = waferStats.get(m.id);
+    st.n = ss.length; st.w = (Math.max(...ss) - Math.min(...ss)) * 1000;
   }
   return {segs, flares, sheets};
 }
@@ -1035,7 +1066,7 @@ function occluders() {
       const D = rotAbout(X, Z, cfg.turn * Math.PI / 2);
       box(add(top, mul(Z, 0.019)), D, cross(Z, D), Z, 0.019, 0.0115, 0.0145);   // the housing
     } else {
-      const T = rotAbout(X, Z, -Math.PI / 4 + cfg.turn * Math.PI / 2), N = cross(Z, T);
+      const T = rotAbout(X, Z, discAngle(cfg.role) + cfg.turn * Math.PI / 2), N = cross(Z, T);
       box(add(top, mul(Z, 0.008)), T, N, Z, 0.018, 0.004, 0.0035);               // the cradle
       const m = add(tr.c, mul(Z, beamUp)), n = 24, r = R_MIRROR - 0.0005, h = 0.0012;   // the disc
       for (let i = 0; i < n; i++) {
@@ -1138,9 +1169,12 @@ function drawOverlay(DW, DH, now) {
     if (!tr.confirmed) continue;
     const hidden = !tr.seenNow, sel = id === selected;
     const cf = cubeCfg(id);
-    if (cf.role === 'mirror') {   // the mirror's focal length, always: the game is choosing the order
+    if (DISC_ROLES.has(cf.role)) {   // the mirror's focal length, always: the game is choosing the order
       const lb = proj(add(tr.c, mul(U, -HALF)));
-      if (lb) { octx.fillStyle = 'rgba(235,210,255,0.85)'; octx.fillText(fLabel(focal(id, cf)), lb[0] - 18, lb[1] + Math.round(DW / 45)); }
+      let text = cf.role === 'mirror' ? fLabel(focal(id, cf)) : cf.role === 'reticle' ? 'reticle' : 'wafer';
+      const ws = cf.role === 'wafer' && waferStats.get(id);
+      if (ws && ws.n) text += ` ${ws.n}/${ws.total} rays` + (ws.n > 1 ? `, ${ws.w.toFixed(1)} mm` : '');
+      if (lb) { octx.fillStyle = cf.role === 'mirror' ? 'rgba(235,210,255,0.85)' : 'rgba(255,225,140,0.9)'; octx.fillText(text, lb[0] - 18, lb[1] + Math.round(DW / 45)); }
     }
     if (!(S.tags || hidden || sel)) continue;
     octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.4)' : 'rgba(120,230,255,0.45)';
@@ -1153,7 +1187,7 @@ function drawOverlay(DW, DH, now) {
     if (sel) {   // arrow: the laser's direction, or the mirror's reflecting side
       const cfg = cubeCfg(id), base = add(tr.c, mul(U, HALF + S.beamH / 1000));
       const D = cfg.role === 'laser' ? rotAbout(tr.X, U, cfg.turn * Math.PI / 2)
-        : cfg.role === 'mirror' ? cross(U, rotAbout(tr.X, U, -Math.PI / 4 + cfg.turn * Math.PI / 2)) : null;
+        : DISC_ROLES.has(cfg.role) ? cross(U, rotAbout(tr.X, U, discAngle(cfg.role) + cfg.turn * Math.PI / 2)) : null;
       if (D) {
         const a = proj(base), b = proj(add(base, mul(D, 0.05)));
         if (a && b) { octx.strokeStyle = '#ffd24a'; octx.lineWidth = lw * 2.5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
@@ -1186,10 +1220,12 @@ function showCfg() {
   $('ccSide').checked = !!cfg.oneSide;
   $('ccF').value = String(focal(selected, cfg));
   $('ccFL').style.display = cfg.role === 'mirror' ? '' : 'none';
-  $('ccSideL').style.display = cfg.role === 'mirror' ? '' : 'none';
+  $('ccSideL').style.display = cfg.role === 'mirror' || cfg.role === 'reticle' ? '' : 'none';
   $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
   $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan).'
-    : cfg.role === 'mirror' ? (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
+    : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it; the label shows how many rays land on it and how wide the spot is.'
+    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror (the mask). ' : '') +
+      (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
   $('cubeCfg').style.display = 'flex';
 }
 function hideCfg() { selected = null; $('cubeCfg').style.display = 'none'; }
@@ -1222,7 +1258,7 @@ function frame(now) {
   recordFrame();
   fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
   const list = [...tracks].filter(([, t]) => t.confirmed)
-    .map(([id, t]) => `${cubeCfg(id).role === 'laser' ? 'L' : cubeCfg(id).role === 'mirror' ? 'M' : '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
+    .map(([id, t]) => `${({laser: 'L', mirror: 'M', reticle: 'R', wafer: 'W'})[cubeCfg(id).role] || '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
   $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length} | ${VERSION}` +
     (uSeen ? '' : ' | looking for upright cubes...');
 }
