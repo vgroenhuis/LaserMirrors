@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v13 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v14 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -971,7 +971,7 @@ function traceBeams(now) {
     }
     for (const [m, [x, y, z, n, side]] of hits) {
       const P = to3([x / n, y / n], z);
-      if (seen(P, m, side)) flares.push({P, s: m.kind === 'wafer' ? 1.4 : 1.1, a: (m.kind === 'wafer' ? 1 : 0.7) * Math.min(1, 2 * n / nRays + 0.2)});
+      if (seen(P, m, side)) flares.push({P, s: m.kind === 'wafer' ? 0.8 : 1.1, a: (m.kind === 'wafer' ? 0.35 : 0.7) * Math.min(1, 2 * n / nRays + 0.2)});   // faint on the wafer: its imprint shows through
     }
     for (const path of paths) {
       let u = 0;
@@ -1077,11 +1077,11 @@ if (gl) {
          float strands = 0.8 + 0.2*sin(vA.x*48.0 + 2.0*sin(vA.y*25.0 - uTime*2.0));
          float flow = 0.88 + 0.12*sin(vA.y*70.0 - uTime*10.0);
          float halo = 0.5*exp(-pow(r/0.45, 2.0)) + 0.16*(1.0 - r)*(1.0 - r);
-         c = vec3(1.0, 0.92, 1.0)*core*1.25*strands + vec3(0.6, 0.2, 1.0)*halo*flow;
+         c = vec3(0.9, 0.75, 1.0)*core*0.8*strands + vec3(0.6, 0.2, 1.0)*halo*flow;   // the white core kept soft: the rays' landing spots stay visible
        } else {                      // flare: x, y in -1..1
          float r = length(vA.xy);
          float rays = pow(max(0.0, 1.0 - abs(vA.x*vA.y)*40.0), 2.0)*(1.0 - r);
-         c = vec3(1.0, 0.88, 1.0)*exp(-r*r*14.0)*1.3 + vec3(0.62, 0.25, 1.0)*(exp(-r*4.0)*0.45 + rays*0.35);
+         c = vec3(0.9, 0.72, 1.0)*exp(-r*r*14.0)*0.8 + vec3(0.62, 0.25, 1.0)*(exp(-r*4.0)*0.45 + rays*0.35);
          c *= smoothstep(1.0, 0.7, r);
        }
        o = vec4(c*vA.w*uGain, 1.0);
