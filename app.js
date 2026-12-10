@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v20 (2026-12-09)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v21 (2026-12-10)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -816,19 +816,28 @@ let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w
 // lands at the same height whatever the path's length after the reticle.
 // What lands on a wafer is imprinted on it: its dose over the face, in WAFER_BIN (along) by
 // WAFER_VBIN (up) cells; it fades away in IMPRINT_FADE seconds (or at once with Reset, or Clear imprint on the wafer's panel).
-const MASK_PERIOD = 2000, MASK_ROWS = 10, ROW_PITCH = 0.0025;
-const WAFER_BIN = 0.00025, WAFER_BINS = Math.round(2 * R_MIRROR / WAFER_BIN), WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
-const mask = {period: -1, blocked: [], lastT: null};
-const imprints = new Map();   // wafer id -> Float32Array(WAFER_VBINS * WAFER_BINS): dose in seconds of one ray, at most 1
-const IMPRINT_FADE = 10;     // s: a fully exposed spot fades away in this time
-function maskPattern(n) {     // each ray blocked with even odds; at least one passes and (with 2+ rays) one is blocked
+const MASK_PERIOD = 2000, MASK_ROWS = 10, ROW_PITCH = 0.0025;   // defaults: each reticle's panel can change the exposure time, the rows and the open share
+const WAFER_BIN = 0.00025, WAFER_VBIN = 0.0005, WAFER_VBINS = Math.round(2 * R_MIRROR / WAFER_VBIN);
+const mask = {period: -1, blocked: [], lastT: null, open: 0.5, rows: MASK_ROWS};
+const imprints = new Map();   // wafer id -> {hw, nb, fade, dose: Float32Array(WAFER_VBINS * nb)}: dose in seconds of one ray, at most 1; nb bins along the (virtual) face, hw its half width
+const IMPRINT_FADE = 10;     // s: a fully exposed spot fades away in this time (the wafer's panel can change it)
+function maskPattern(n, open) {     // each ray passes with odds open; at least one passes and (with 2+ rays) one is blocked
   let b;
-  do b = Array.from({length: n}, () => Math.random() < 0.5); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
+  do b = Array.from({length: n}, () => Math.random() >= open); while (n > 1 && (b.every(x => x) || !b.some(x => x)));
   if (n === 1) b = [false];
   return b;
 }
 const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
-const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${f}` : `f −${-f}`;
+const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${Math.round(f)}` : `f −${Math.round(-f)}`;
+// A disc's mirror: its radius of curvature R (m, 0 flat) and the half width hw over which it takes light. hw is
+// the real disc's (20 mm) unless the panel gives it a larger virtual size, to make alignment easier; on a
+// strongly curved mirror it stays below the radius, or the surface would bend round.
+const discGeom = (id, cfg) => {
+  const f = cfg.role === 'mirror' ? focal(id, cfg) / 1000 : 0, R = Math.abs(f) > 1e-4 ? 2 * f : 0;
+  let hw = (cfg.size || 40) / 2000;
+  if (R) hw = Math.min(hw, 0.95 * Math.abs(R));
+  return {R, hw};
+};
 function traceBeams(now) {
   const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
   const to2 = v => [dot(v, E1), dot(v, E2)];
@@ -844,13 +853,13 @@ function traceBeams(now) {
       const a = a0 + discAngle(cfg.role) + cfg.turn * Math.PI / 2;
       el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
       el.kind = cfg.role;
-      const f = cfg.role === 'mirror' ? focal(id, cfg) / 1000 : 0;
-      el.R = Math.abs(f) > 1e-4 ? 2 * f : 0;
+      Object.assign(el, discGeom(id, cfg));
       if (el.R) el.C = [el.p[0] + el.N[0] * el.R, el.p[1] + el.N[1] * el.R];
       mirrors.push(el);
     } else if (cfg.role === 'laser') {
-      const a = a0 + cfg.turn * Math.PI / 2;
+      const a = a0 + cfg.turn * Math.PI / 2 + (cfg.aim || 0) * Math.PI / 180;   // aim: the panel's trim of the direction
       el.d = [Math.cos(a), Math.sin(a)];
+      el.div = (cfg.div !== undefined ? cfg.div : S.div) * Math.PI / 180;   // half angle of its fan
       lasers.push(el);
     }
   }
@@ -890,16 +899,18 @@ function traceBeams(now) {
   // A glow where light meets a mirror only shows if that side of the disc faces the camera (camera at the origin);
   // seen from behind, the disc hides it.
   const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
-  const nRays = Math.max(1, Math.round(S.rays)), div = S.div * Math.PI / 180;
+  const nRays = Math.max(1, Math.round(S.rays));
   const wHits = new Map();   // wafer -> [offset along its face, height above its centre] of the rays landing on it
   waferStats = new Map();
   for (const m of mirrors) if (m.kind === 'wafer') waferStats.set(m.id, {n: 0, total: nRays * lasers.length, w: 0});
   const rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
   const dt = mask.lastT === null ? 0 : Math.min(0.1, (now - mask.lastT) / 1000); mask.lastT = now;
-  const useMask = S.mask && mirrors.some(m => m.kind === 'reticle');
-  const period = Math.floor(now / MASK_PERIOD);
-  if (period !== mask.period || mask.blocked.length !== nRays) { mask.period = period; mask.blocked = maskPattern(nRays); }
-  const row = ((period % MASK_ROWS) + MASK_ROWS) % MASK_ROWS, rowOff = useMask ? ((MASK_ROWS - 1) / 2 - row) * ROW_PITCH : 0;
+  const ret = mirrors.find(m => m.kind === 'reticle'), rc = ret ? ret.cfg : {};   // the (first) reticle's panel settings
+  const useMask = S.mask && !!ret, open = (rc.open !== undefined ? rc.open : 50) / 100;
+  mask.rows = rc.rows || MASK_ROWS;
+  const period = Math.floor(now / ((rc.period || MASK_PERIOD / 1000) * 1000));
+  if (period !== mask.period || mask.blocked.length !== nRays || mask.open !== open) { mask.period = period; mask.open = open; mask.blocked = maskPattern(nRays, open); }
+  const row = ((period % mask.rows) + mask.rows) % mask.rows, rowOff = useMask ? ((mask.rows - 1) / 2 - row) * ROW_PITCH : 0;
   for (const L of lasers) {
     // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
     // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
@@ -908,7 +919,7 @@ function traceBeams(now) {
     flares.push({P: to3(src, L.z), s: 0.9, a: 1.2, top: true});
     const paths = [], hits = new Map();   // mirror -> [sum x, sum y, z, count] for a flare per lit mirror
     for (let i = 0; i < nRays; i++) {
-      const a = nRays === 1 ? 0 : div * (2 * i / (nRays - 1) - 1);
+      const a = nRays === 1 ? 0 : L.div * (2 * i / (nRays - 1) - 1);
       let p = src, z = L.z, d = rot(L.d, Math.cos(a), Math.sin(a)), last = null, key = '', pA = 0.004;
       // pA/pB: how far a ray's ends are drawn towards the camera, so a disc does not hide light on its lit side;
       // on a disc seen from behind they are pushed back instead, or the rays would show through it
@@ -919,7 +930,7 @@ function traceBeams(now) {
         for (const m of mirrors) {
           if (m === last) continue;
           const h = hitMirror(p, d, m);
-          if (h && Math.abs(h.s) <= R_MIRROR && (!best || h.t < best.t)) best = Object.assign(h, {m});
+          if (h && Math.abs(h.s) <= m.hw && (!best || h.t < best.t)) best = Object.assign(h, {m});
         }
         let hous = null;
         for (const o of lasers) {
@@ -944,7 +955,7 @@ function traceBeams(now) {
           if (viaRet) { hm[2] = m.z + dz; path.waf = true; }
           hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hits.set(m, hm);
           if (!wHits.has(m)) wHits.set(m, []);
-          if (best.s * best.s + dz * dz <= R_MIRROR * R_MIRROR) wHits.get(m).push([best.s, dz]);
+          if (best.s * best.s + dz * dz <= Math.max(m.hw, R_MIRROR) ** 2 && Math.abs(dz) < R_MIRROR) wHits.get(m).push([best.s, dz]);
           break;
         }
         if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
@@ -985,7 +996,7 @@ function traceBeams(now) {
       }
     }
     // --- the light between neighbouring rays: a sheet, brighter where the fan is narrow (a focus) ---
-    const wRef = 0.1 * 2 * div / Math.max(1, nRays - 1);   // the gap between neighbouring rays 10 cm from the source: brightness 1
+    const wRef = 0.1 * 2 * Math.max(L.div, 0.002) / Math.max(1, nRays - 1);   // the gap between neighbouring rays 10 cm from the source: brightness 1
     const dens = w => Math.min(3, wRef / Math.max(w, 1e-6));
     for (let i = 0; i + 1 < paths.length; i++) {
       const P = paths[i], Q = paths[i + 1];
@@ -1018,15 +1029,21 @@ function traceBeams(now) {
       }
     }
   }
-  for (const dose of imprints.values()) for (let k = 0; k < dose.length; k++) if (dose[k] > 0) dose[k] = Math.max(0, dose[k] - dt / IMPRINT_FADE);   // the imprint fades
+  for (const m of mirrors) if (m.kind === 'wafer' && imprints.has(m.id)) imprints.get(m.id).fade = m.cfg.fade || IMPRINT_FADE;
+  for (const im of imprints.values()) {   // the imprint fades
+    const dose = im.dose, k = dt / im.fade;
+    for (let j = 0; j < dose.length; j++) if (dose[j] > 0) dose[j] = Math.max(0, dose[j] - k);
+  }
   for (const [m, ss] of wHits) {   // the spot on the wafer: how many rays, and how wide (the game: a sharp focus)
     const st = waferStats.get(m.id);
     st.n = ss.length; st.w = ss.length ? (Math.max(...ss.map(x => x[0])) - Math.min(...ss.map(x => x[0]))) * 1000 : 0;
-    if (!imprints.has(m.id)) imprints.set(m.id, new Float32Array(WAFER_VBINS * WAFER_BINS));
-    const dose = imprints.get(m.id);
+    const hw = Math.max(m.hw, R_MIRROR), nb = Math.round(2 * hw / WAFER_BIN);
+    let im = imprints.get(m.id);
+    if (!im || im.nb !== nb) { im = {hw, nb, fade: m.cfg.fade || IMPRINT_FADE, dose: new Float32Array(WAFER_VBINS * nb)}; imprints.set(m.id, im); }   // a new virtual size starts a new imprint
+    const dose = im.dose;
     for (const [sv, zv] of ss) {
-      const k = Math.floor((sv + R_MIRROR) / WAFER_BIN), kz = Math.floor((zv + R_MIRROR) / WAFER_VBIN);
-      if (k >= 0 && k < WAFER_BINS && kz >= 0 && kz < WAFER_VBINS) dose[kz * WAFER_BINS + k] = Math.min(1, dose[kz * WAFER_BINS + k] + dt);
+      const k = Math.floor((sv + hw) / WAFER_BIN), kz = Math.floor((zv + R_MIRROR) / WAFER_VBIN);
+      if (k >= 0 && k < nb && kz >= 0 && kz < WAFER_VBINS) dose[kz * nb + k] = Math.min(1, dose[kz * nb + k] + dt);
     }
   }
   return {segs, flares, sheets};
@@ -1238,17 +1255,30 @@ function drawOverlay(DW, DH, now) {
       if (ws && ws.n) text += ` ${ws.n}/${ws.total} rays` + (ws.n > 1 ? `, ${ws.w.toFixed(1)} mm` : '');
       if (lb) { octx.fillStyle = cf.role === 'mirror' ? 'rgba(235,210,255,0.85)' : 'rgba(255,225,140,0.9)'; octx.fillText(text, lb[0] - 18, lb[1] + Math.round(DW / 45)); }
     }
-    const dose = cf.role === 'wafer' && imprints.get(id);
-    if (dose) {   // the imprint: where rays landed on the wafer's face, darker purple the longer they were exposed
+    if (DISC_ROLES.has(cf.role) && (cf.size || 40) !== 40) {   // a virtual size: the surface the light meets, dashed, at beam height
+      const {R, hw} = discGeom(id, cf), T = rotAbout(tr.X, U, discAngle(cf.role) + cf.turn * Math.PI / 2), N = cross(U, T);
+      const base = add(tr.c, mul(U, HALF + S.beamH / 1000)), sg = Math.sign(R);
+      octx.strokeStyle = cf.role === 'mirror' ? 'rgba(225,190,255,0.75)' : 'rgba(255,225,140,0.75)';
+      octx.setLineDash([5, 4]); octx.lineWidth = lw * 1.5; octx.beginPath();
+      for (let j = 0, first = true; j <= 32; j++) {
+        const sv = -hw + 2 * hw * j / 32, q = proj(add(add(base, mul(T, sv)), mul(N, R ? R - sg * Math.sqrt(Math.max(0, R * R - sv * sv)) : 0)));
+        if (!q) { first = true; continue; }
+        if (first) octx.moveTo(...q); else octx.lineTo(...q);
+        first = false;
+      }
+      octx.stroke(); octx.setLineDash([]); octx.lineWidth = lw;
+    }
+    const im = cf.role === 'wafer' && imprints.get(id);
+    if (im) {   // the imprint: where rays landed on the wafer's face, darker purple the longer they were exposed
       const T = rotAbout(tr.X, U, discAngle(cf.role) + cf.turn * Math.PI / 2), N = cross(U, T);
       const mid = add(add(tr.c, mul(U, HALF + S.beamH / 1000)), mul(N, 0.0015));
       if (dot(N, mid) < 0) {   // its front faces the camera
         const fpx = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
-        const span = (MASK_ROWS - 1) / 2 * ROW_PITCH;   // rainbow over the rows: red at the top to violet at the bottom (the beams stay purple)
-        for (let kz = 0; kz < WAFER_VBINS; kz++) for (let k = 0; k < WAFER_BINS; k++) {
-          const v = dose[kz * WAFER_BINS + k];
+        const span = Math.max(ROW_PITCH / 2, (mask.rows - 1) / 2 * ROW_PITCH), {dose, nb, hw} = im;   // rainbow over the rows: red at the top to violet at the bottom (the beams stay purple)
+        for (let kz = 0; kz < WAFER_VBINS; kz++) for (let k = 0; k < nb; k++) {
+          const v = dose[kz * nb + k];
           if (v < 0.02) continue;
-          const P = add(add(mid, mul(T, -R_MIRROR + (k + 0.5) * WAFER_BIN)), mul(U, -R_MIRROR + (kz + 0.5) * WAFER_VBIN)), q = proj(P);
+          const P = add(add(mid, mul(T, -hw + (k + 0.5) * WAFER_BIN)), mul(U, -R_MIRROR + (kz + 0.5) * WAFER_VBIN)), q = proj(P);
           if (!q) continue;
           const zc = -R_MIRROR + (kz + 0.5) * WAFER_VBIN, hue = Math.round(280 * Math.min(1, Math.max(0, (span - zc) / (2 * span))));
           octx.fillStyle = `hsla(${hue},100%,60%,${Math.min(1, v).toFixed(2)})`;   // full after 1 s of light, then fading
@@ -1266,7 +1296,7 @@ function drawOverlay(DW, DH, now) {
     if (top && (S.tags || sel)) { octx.fillStyle = octx.strokeStyle; octx.fillText(`#${id}`, top[0] - 12, top[1] - 6); }
     if (sel) {   // arrow: the laser's direction, or the mirror's reflecting side
       const cfg = cubeCfg(id), base = add(tr.c, mul(U, HALF + S.beamH / 1000));
-      const D = cfg.role === 'laser' ? rotAbout(tr.X, U, cfg.turn * Math.PI / 2)
+      const D = cfg.role === 'laser' ? rotAbout(tr.X, U, cfg.turn * Math.PI / 2 + (cfg.aim || 0) * Math.PI / 180)
         : DISC_ROLES.has(cfg.role) ? cross(U, rotAbout(tr.X, U, discAngle(cfg.role) + cfg.turn * Math.PI / 2)) : null;
       if (D) {
         const a = proj(base), b = proj(add(base, mul(D, 0.05)));
@@ -1293,28 +1323,66 @@ ov.addEventListener('click', e => {
   if (best === null) { hideCfg(); return; }
   selected = best; showCfg();
 });
+// The selected cube's own settings: sliders, each shown for the roles it belongs to. Stored with the cube's
+// role and turn (euvMirrors.cubes); Defaults drops them again.
+const ctlVal = (c, id, cfg) => c.get ? c.get(id, cfg) : cfg[c.k] !== undefined ? cfg[c.k] : typeof c.def === 'function' ? c.def() : c.def;
+const CTL = [
+  {k: 'f', roles: ['mirror'], name: 'Focal length', min: -40, max: 40, step: 0.5,
+    title: 'The slider sets 1/f (dioptres): the middle is a flat mirror (f infinite), right concave (focusing, f > 0), left convex (spreading, f < 0)',
+    get: (id, cfg) => { const f = focal(id, cfg); return f ? Math.round(2000 / f) / 2 : 0; }, put: v => ({f: v ? 1000 / v : 0}),
+    text: v => v ? `${fLabel(1000 / v)} mm · ${v > 0 ? 'concave' : 'convex'}` : 'flat (f ∞)'},
+  {k: 'size', roles: ['mirror', 'reticle', 'wafer'], name: 'Virtual size', min: 20, max: 200, step: 5, def: 40,
+    title: 'How wide the disc acts for the light. Larger than the real 40 mm makes aligning several mirrors easier; the virtual surface is drawn dashed',
+    text: v => `${v} mm` + (v === 40 ? ' (real)' : ' (virtual)')},
+  {k: 'div', roles: ['laser'], name: 'Beam angle', min: 0, max: 30, step: 0.5, def: () => S.div,
+    title: 'Half angle of the fan of rays (the Divergence setting, for this source only)', text: v => `± ${v}°`},
+  {k: 'aim', roles: ['laser'], name: 'Aim', min: -45, max: 45, step: 0.5, def: 0,
+    title: 'Turns the beam away from the housing\'s straight-ahead direction', text: v => `${v > 0 ? '+' : ''}${v}°`},
+  {k: 'period', roles: ['reticle'], name: 'Exposure', min: 0.5, max: 10, step: 0.5, def: MASK_PERIOD / 1000,
+    title: 'How long each mask pattern stays (Reticle pattern on); then the next pattern goes to the next row', text: v => `${v} s per row`},
+  {k: 'rows', roles: ['reticle'], name: 'Rows', min: 1, max: 12, step: 1, def: MASK_ROWS,
+    title: 'Rows printed on the wafer, 2.5 mm apart, before starting at the top again', text: v => `${v}`},
+  {k: 'open', roles: ['reticle'], name: 'Mask open', min: 10, max: 90, step: 5, def: 50,
+    title: 'The share of rays the mask lets through in each pattern', text: v => `${v}% of rays`},
+  {k: 'fade', roles: ['wafer'], name: 'Imprint fade', min: 1, max: 60, step: 1, def: IMPRINT_FADE,
+    title: 'How long a fully exposed spot takes to fade away', text: v => `${v} s`},
+];
+for (const c of CTL) {
+  const l = document.createElement('label');
+  l.className = 'cc'; l.title = c.title || '';
+  l.innerHTML = `<span>${c.name}</span><b></b><input type="range" min="${c.min}" max="${c.max}" step="${c.step}"${c.k === 'f' ? ' list="ccTicks"' : ''}>`;
+  c.el = l; c.in = l.querySelector('input'); c.out = l.querySelector('b');
+  c.in.addEventListener('input', () => { const v = +c.in.value; c.out.textContent = c.text(v); setCfg(c.put ? c.put(v) : {[c.k]: v}, true); });
+  $('ccCtl').appendChild(l);
+}
 function showCfg() {
   const cfg = cubeCfg(selected);
+  for (const c of CTL) {
+    c.el.style.display = c.roles.includes(cfg.role) ? '' : 'none';
+    const v = ctlVal(c, selected, cfg); c.in.value = String(v); c.out.textContent = c.text(+c.in.value);
+  }
+  $('ccDef').style.display = cfg.role === 'none' ? 'none' : '';
   $('ccTitle').textContent = `Cube #${selected}`;
   for (const b of $('ccRole').children) b.classList.toggle('on', b.dataset.r === cfg.role);
   $('ccSide').checked = !!cfg.oneSide;
-  $('ccF').value = String(focal(selected, cfg));
-  $('ccFL').style.display = cfg.role === 'mirror' ? '' : 'none';
   $('ccSideL').style.display = cfg.role === 'mirror' || cfg.role === 'reticle' ? '' : 'none';
   $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
   $('ccClear').style.display = cfg.role === 'wafer' ? '' : 'none';
-  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan).'
+  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan, with the aim).'
     : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it and keeps its imprint; the label shows how many rays land on it and how wide the spot is.'
     : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror with a mask: with Reticle pattern on, the mask changes every 2 s and blocks a random part of the rays. ' : '') +
       (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
   $('cubeCfg').style.display = 'flex';
 }
 function hideCfg() { selected = null; $('cubeCfg').style.display = 'none'; }
-function setCfg(ch) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('euvMirrors.cubes', CFG); showCfg(); }
+function setCfg(ch, quiet) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('euvMirrors.cubes', CFG); if (!quiet) showCfg(); }
 for (const b of $('ccRole').children) b.onclick = () => setCfg({role: b.dataset.r});
 $('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
 $('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
-$('ccF').onchange = () => setCfg({f: +$('ccF').value});
+$('ccDef').onclick = () => {   // this cube's sliders back to their defaults (role, turn and sides stay)
+  const cfg = cubeCfg(selected);
+  CFG[selected] = {role: cfg.role, turn: cfg.turn, oneSide: cfg.oneSide}; save('euvMirrors.cubes', CFG); showCfg();
+};
 $('ccClose').onclick = hideCfg;
 $('ccClear').onclick = () => imprints.delete(selected);
 

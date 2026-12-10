@@ -29,6 +29,11 @@
   a.home:hover{text-decoration:underline}
   #start a.home:not(.alt){position:absolute;top:calc(12px + env(safe-area-inset-top));left:16px}
   #cubeCfg{position:fixed;right:12px;top:40px;background:#140a20ee;border:1px solid #7a4ac0;border-radius:10px;padding:10px 14px;display:none;flex-direction:column;gap:8px;min-width:200px}
+  #cubeCfg{max-height:calc(100vh - 130px);overflow:auto;width:230px}
+  #cubeCfg label.cc{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px}
+  #cubeCfg label.cc b{font-weight:normal;color:#e2c8ff}
+  #cubeCfg label.cc input{width:100%;margin:0}
+  #ccCtl{display:flex;flex-direction:column;gap:8px}
   #cubeCfg h3{margin:0;font-size:16px;color:#e2c8ff}
   #cubeCfg .seg{display:flex;gap:4px;flex-wrap:wrap}
   #cubeCfg .seg button.on{background:#8a4cff;color:#fff;border-color:#8a4cff}
@@ -53,14 +58,12 @@
   <h3 id="ccTitle">Cube</h3>
   <div class="seg" id="ccRole"><button data-r="laser">Laser</button><button data-r="mirror">Mirror</button><button data-r="reticle">Reticle</button><button data-r="wafer">Wafer</button><button data-r="none">Ignore</button></div>
   <button id="ccTurn">Turn tile 90&deg;</button>
-  <label id="ccFL" title="Spherical mirror: concave (positive) focuses, convex (negative) spreads">Focal length <select id="ccF">
-    <option value="25">25 mm (concave)</option><option value="40">40 mm</option><option value="50">50 mm</option><option value="75">75 mm</option>
-    <option value="100">100 mm</option><option value="150">150 mm</option><option value="200">200 mm</option><option value="300">300 mm</option>
-    <option value="0">flat</option><option value="-50">&minus;50 mm (convex)</option><option value="-100">&minus;100 mm</option><option value="-200">&minus;200 mm</option></select></label>
+  <div id="ccCtl"></div>
+  <datalist id="ccTicks"><option value="0"></option></datalist>
   <button id="ccClear">Clear imprint</button>
   <label id="ccSideL"><input type="checkbox" id="ccSide"> reflects on one side only</label>
   <div class="hint" id="ccHint"></div>
-  <button id="ccClose">Close</button>
+  <div class="seg"><button id="ccDef" title="This cube's sliders back to their defaults">Defaults</button><button id="ccClose">Close</button></div>
 </div>
 
 <div id="bar">
@@ -100,7 +103,7 @@
   <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
   <label title="Which camera: back or front, and the lens on that side (named once its field of view is known)">Camera <select id="camside"><option value="environment">back</option><option value="user">front</option></select> <span id="camdevL" style="display:contents"><select id="camdev"><option value="">auto</option></select></span></label>
   <button id="openFile">Open video/photo</button>
-  <span class="hint">Tap a cube to set its role and how its tile is turned.</span>
+  <span class="hint">Tap a cube to set its role, how its tile is turned, and its own settings (focal length, virtual size, beam angle...).</span>
  </div>
 </div>
 
@@ -116,6 +119,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=20"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>
