@@ -2,7 +2,7 @@
 
 Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The camera finds the cubes, traces the real laser's path over the mirrors and draws it as a wide, glowing purple beam (inspired by the EUV light path in Veritasium's video on ASML's lithography machine).
 
-**Live page:** https://vgroenhuis.github.io/LaserMirrors/ (needs HTTPS for the camera; works on phones and laptops). Code in the root (`index.html`, `app.js`); the detector is `apriltag_wasm.js/.wasm`. The old laser version (one straight beam over flat mirrors, `laser/`) is retired: its address forwards to the main page.
+**Live page:** https://vgroenhuis.github.io/LaserMirrors/ (needs HTTPS for the camera; works on phones and laptops). Code in the root (`index.html`, `app.js`); the detector is `apriltag_wasm.js/.wasm`. Direct links: https://vgroenhuis.github.io/LaserMirrors/game/ starts the game (`game/?level=5` at level 5), https://vgroenhuis.github.io/LaserMirrors/freeplay/ starts free play. The address follows what is shown, so a reload stays at the same level and the browser's back button returns to the start screen. The old laser version (one straight beam over flat mirrors, `laser/`) is retired: its address forwards to the main page.
 
 ## Game
 
@@ -74,7 +74,7 @@ Modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging so
 
 ## Version
 
-The version (e.g. `EUV v25 (2026-12-15)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v26 (2026-12-15)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

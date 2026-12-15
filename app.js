@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v25 (2026-12-15)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v26 (2026-12-15)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -222,7 +222,6 @@ function openFile(f) {
   if (f.type.startsWith('image/')) { const img = new Image(); img.onload = () => useSource(img); img.src = url; }
   else { video.srcObject = null; video.src = url; video.play().then(() => useSource(video)).catch(e => $('err').textContent = e.message); }
 }
-$('go').onclick = startCamera;
 $('camside').onchange = () => { facing = $('camside').value; S.camdev = ''; save('euvMirrors.settings', S); startCamera(); };
 $('camdev').onchange = () => { S.camdev = $('camdev').value; save('euvMirrors.settings', S); startCamera(); };
 $('goFile').onclick = $('openFile').onclick = () => $('file').click();
@@ -1671,6 +1670,7 @@ function startLevel(i) {
   $('game').style.display = 'block';
   $('gTitle').textContent = `Level ${GAME.li + 1}/${LEVELS.length} · ${GAME.lv.name}`;
   $('gGoal').textContent = GAME.lv.goal;
+  setUrl();
   showIntro();
 }
 function showIntro() {
@@ -1686,14 +1686,30 @@ function showIntro() {
   modal(`<div class="lvno">Level ${GAME.li + 1} of ${LEVELS.length}${GSTATE.done[lv.id] ? ' · done ✓' : ''}</div><h2>${lv.name}</h2>${lv.intro}<ul class="cubes">${list}</ul>` +
     (lv.tip ? `<p class="tip"><b>Tip:</b> ${lv.tip}</p>` : ''), [['Start ▶', hideModal, true], ['All levels', showLevels]]);
 }
-function freePlay() {
+function freePlay(url = true) {
   GAME.on = false; GAME.lv = null; GAME.phase = 'off';
+  if (url) setUrl();
   $('game').style.display = 'none'; $('inset').style.display = 'none';
   imprints.clear(); bestScore.clear(); mask.blocked = new Map(); hideCfg();
 }
-// Back to the start screen: the camera stops, the game ends.
+// The address follows what is shown (?start=game&level=N, ?start=free, or none on the start screen),
+// so a reload stays put and the browser's back button returns to the start screen. Leaving the
+// start screen adds a history entry; changes while playing replace it.
+const onStart = () => $('start').style.display !== 'none';
+function setUrl() {
+  const u = location.pathname + (GAME.on ? `?start=game&level=${GAME.li + 1}` : '?start=free');
+  if (u === location.pathname + location.search) return;
+  if (onStart() && !new URLSearchParams(location.search).get('start')) history.pushState({pushed: true}, '', u);
+  else history.replaceState(history.state, '', u);
+}
 function goHome() {
-  hideModal(); freePlay();
+  if (history.state && history.state.pushed) { history.back(); return; }   // popstate shows the start screen
+  history.replaceState(null, '', location.pathname);
+  showHome();
+}
+// Back to the start screen: the camera stops, the game ends.
+function showHome() {
+  hideModal(); freePlay(false);
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   video.pause(); video.srcObject = null; video.removeAttribute('src');
   source = null; resetTracking();
@@ -1757,6 +1773,21 @@ $('modal').addEventListener('click', e => { if (e.target === $('modal')) hideMod
   sel.value = 0;
   $('goGame').onclick = () => { startLevel(+sel.value); startCamera(); };
 }
+$('go').onclick = () => { freePlay(); startCamera(); };
+// Direct links: game/ and freeplay/ forward here with ?start=game (&level=N, from 1) or ?start=free;
+// the same when the browser goes back or forward to such an address.
+function fromUrl() {
+  const q = new URLSearchParams(location.search), how = q.get('start');
+  if (how !== 'game' && how !== 'free') { if (!onStart() || GAME.on) showHome(); return; }
+  if (how === 'game') {
+    const n = parseInt(q.get('level'), 10), i = n >= 1 && n <= LEVELS.length ? n - 1 : 0;
+    $('startLv').value = i;
+    if (!GAME.on || GAME.li !== i) startLevel(i);
+  } else if (GAME.on) freePlay();
+  if (!source && !q.get('src')) startCamera();
+}
+addEventListener('popstate', fromUrl);
+setTimeout(fromUrl, 0);   // once the whole script has run
 
 // ---------- WebGL rendering ----------
 const glc = $('gl'), ov = $('ov'), octx = ov.getContext('2d');
