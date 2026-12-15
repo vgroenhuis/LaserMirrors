@@ -36,7 +36,7 @@ Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The ca
 
 ## Use
 
-1. Tap *Start game* or *Start free play* (or *Open video/photo* to try it on a recording).
+1. Tap *Start free play* or *Start game* (or *Open video/photo* to try it on a recording). *⌂ Main screen* in the bar (or in the Levels list) goes back to the start screen.
 2. Tap a cube to set its role (laser, mirror, ignore) and turn its tile in 90° steps until the yellow arrow matches the real laser's direction. For a mirror that reflects on one side only, tick *reflects on one side only* and turn the tile twice to swap sides. These settings are saved in the browser.
 3. The field of view is kept per camera (lens) and resolution. With *auto FOV* ticked it is fitted automatically whenever a cube shows two side faces (off by default: the field of view changes only by calibrating or by hand). Phones differ: a main camera is about 65 degrees, an ultra-wide over 110 (and distorted, so poses fit less well); pick the camera under *Camera* in Settings: back or front, then the lens on that side, the standard one works best. Lenses are named (standard, wide, tele) from the browser's label where it gives one (Safari), otherwise once their field of view has been fitted (Android only numbers its cameras; the first one on a side, usually the main camera, shows as *main*). It can also be calibrated by hand: tap *Calibrate FOV* and show a cube with two side faces visible (a corner towards the camera), moving it around the picture until 40 views are collected. With the wrong field of view the outlines still fit, but directions on the table come out wrong (the beam skews, misses mirrors). Two side faces of a cube must be 90° apart and point back to the same centre, which only holds for the right field of view. The result is saved in the browser for that camera and resolution (as is an automatic fit or a change of the slider), and shown at the top for a few seconds whenever the camera starts, with whether it was calibrated for this camera or is still the default; *Camera FOV* can also be set by hand. (Reference: a checkerboard calibration of a Samsung Galaxy S21 FE main camera in 16:9 gave 65.3 degrees horizontal with negligible lens distortion, so the default of 65 degrees suits phones with a 26 mm main camera.)
 4. *Save picture* downloads the current view (video, beam and overlay) as a JPEG; *Record clip* records it as a video of up to 5 seconds (tap again to stop early), downloaded as MP4 or WebM depending on the browser (a few MB at most).
@@ -74,7 +74,7 @@ Modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging so
 
 ## Version
 
-The version (e.g. `EUV v24 (2026-12-15)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v25 (2026-12-15)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

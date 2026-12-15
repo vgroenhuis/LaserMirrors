@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v24 (2026-12-15)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v25 (2026-12-15)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -1676,7 +1676,13 @@ function startLevel(i) {
 function showIntro() {
   const lv = GAME.lv;
   GAME.phase = 'intro';
-  const list = [0, 1, 2, 3, 4, 5, 6, 7].map(id => `<li><b>#${id}</b> ${cubeText(id, cubeCfg(id), lv)}</li>`).join('');
+  // cubes in a row that do the same are listed once: "#2-#7 flat mirror"
+  const groups = [];
+  for (let id = 0; id <= 7; id++) {
+    const t = cubeText(id, cubeCfg(id), lv), g = groups[groups.length - 1];
+    if (g && g.t === t) g.b = id; else groups.push({a: id, b: id, t});
+  }
+  const list = groups.map(g => `<li><b>#${g.a}${g.b > g.a ? '&ndash;#' + g.b : ''}</b> ${g.t}</li>`).join('');
   modal(`<div class="lvno">Level ${GAME.li + 1} of ${LEVELS.length}${GSTATE.done[lv.id] ? ' · done ✓' : ''}</div><h2>${lv.name}</h2>${lv.intro}<ul class="cubes">${list}</ul>` +
     (lv.tip ? `<p class="tip"><b>Tip:</b> ${lv.tip}</p>` : ''), [['Start ▶', hideModal, true], ['All levels', showLevels]]);
 }
@@ -1685,9 +1691,20 @@ function freePlay() {
   $('game').style.display = 'none'; $('inset').style.display = 'none';
   imprints.clear(); bestScore.clear(); mask.blocked = new Map(); hideCfg();
 }
+// Back to the start screen: the camera stops, the game ends.
+function goHome() {
+  hideModal(); freePlay();
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.pause(); video.srcObject = null; video.removeAttribute('src');
+  source = null; resetTracking();
+  const sel = $('startLv');
+  LEVELS.forEach((lv, i) => { sel.options[i].textContent = `${i + 1}. ${lv.name}${GSTATE.done[lv.id] ? ' ✓' : ''}`; });
+  sel.value = GSTATE.cur || 0;
+  $('err').textContent = ''; $('start').style.display = 'flex';
+}
 function showLevels() {
   modal(`<h2>Levels</h2><div class="lvgrid">${LEVELS.map((lv, i) => `<button data-lv="${i}"${GAME.on && i === GAME.li ? ' class="on"' : ''}>${i + 1}. ${lv.name}${GSTATE.done[lv.id] ? ' <span class="ok">✓</span>' : ''}</button>`).join('')}</div>`,
-    [['Free play', () => { hideModal(); freePlay(); }], ['Close', hideModal]]);
+    [['Free play', () => { hideModal(); freePlay(); }], ['Main screen', goHome], ['Close', hideModal]]);
   for (const b of document.querySelectorAll('#mBody [data-lv]')) b.onclick = () => { startLevel(+b.dataset.lv); if (!source) startCamera(); };
 }
 function complete() {
@@ -1731,6 +1748,7 @@ function gameTick(R, now) {
 }
 $('gHelp').onclick = () => { if (GAME.on) showIntro(); };
 $('gLv').onclick = $('levelsBtn').onclick = showLevels;
+$('homeBtn').onclick = goHome;
 $('gNext').onclick = () => { if (GAME.on && GAME.li < LEVELS.length - 1) startLevel(GAME.li + 1); };
 $('modal').addEventListener('click', e => { if (e.target === $('modal')) hideModal(); });
 {
