@@ -16,11 +16,11 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v22 (2026-12-10)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v23 (2026-12-15)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
-const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, div: 3, rays: 15, refl: 70, sheet: 0.35, gain: 1, darken: 20, mask: true, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
+const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, beam: 'diverging', div: 3, rays: 15, refl: 70, sheet: 0.35, gain: 1, darken: 20, mask: true, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
   margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: false, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -34,18 +34,31 @@ const defRole = id => ROLE_DEFAULT[id] || 'mirror';
 // A 40 mm disc standing upright in a slotted cradle (CAD generators, game tiles): the mirror holder
 // and the mask holder (reticle: the mirror with a mask in front) have it on the diagonal, facing
 // (+X +Y); the wafer holder has it along Y, facing +X. discAngle: the disc's tangent from +X.
-const DISC_ROLES = new Set(['mirror', 'reticle', 'wafer']);
-const discAngle = role => role === 'wafer' ? -Math.PI / 2 : -Math.PI / 4;
-// The disc's tangent from the tile's +X as the light sees it: the tile's turn and, on a mirror or the reticle, the panel's tilt trim
-// (the real disc, as drawn into the depth buffer, keeps its holder's angle).
-const discRot = cfg => discAngle(cfg.role) + cfg.turn * Math.PI / 2 + (cfg.role === 'wafer' ? 0 : (cfg.tilt || 0) * Math.PI / 180);
+// In the game levels a disc can also be a lens, the camera (on the wafer holder) or a TV screen (on the mask holder).
+const DISC_ROLES = new Set(['mirror', 'reticle', 'wafer', 'lens', 'camera', 'screen']);
+const FACING_X = new Set(['wafer', 'camera']);
+const discAngle = role => FACING_X.has(role) ? -Math.PI / 2 : -Math.PI / 4;
+// The disc's tangent from the tile's +X as the light sees it: the tile's turn and, on a mirror, lens or the reticle, the panel's
+// tilt trim and fine tilt (the real disc, as drawn into the depth buffer, keeps its holder's angle).
+const discRot = cfg => discAngle(cfg.role) + cfg.turn * Math.PI / 2 + (FACING_X.has(cfg.role) ? 0 : ((cfg.tilt || 0) + (cfg.fineH || 0)) * Math.PI / 180);
 const reflOf = cfg => (cfg.refl !== undefined ? cfg.refl : S.refl) / 100;   // the share of light a mirror reflects
 const CFG = load('euvMirrors.cubes', load('laserMirrors.cubes', {}));   // starts from the laser app's cube setup (roles, turns)   // id -> {role: 'laser'|'mirror'|'reticle'|'wafer'|'none', turn: 0..3, oneSide, f}
 if (CFG._v !== 2) {   // the standard set changed (cubes #0-#6): their roles and focal lengths start afresh, turns are kept
   for (const k of Object.keys(CFG)) if (+k <= 6 && CFG[k]) { CFG[k] = Object.assign({}, CFG[k], {role: defRole(+k)}); delete CFG[k].f; if (+k === 2) CFG[k].oneSide = true; }
   CFG._v = 2; save('euvMirrors.cubes', CFG);
 }
-const cubeCfg = id => CFG[id] || {role: defRole(id), turn: 0, oneSide: id !== 0};
+const physCfg = id => CFG[id] || {role: defRole(id), turn: 0, oneSide: id !== 0};
+// In free play a cube is what its panel says (CFG). In a game level the level says what it is (its role, focal
+// length, size...; see LEVELS); only how its tile is turned and whether it is locked stay the player's, plus the
+// adjustments made in its panel in this level (GSTATE.adj).
+function cubeCfg(id) {
+  const c = physCfg(id);
+  if (!GAME.on || !GAME.lv) return c;
+  const lv = GAME.lv;
+  const spec = id === 0 ? {role: 'laser'} : (lv.cubes && lv.cubes[id]) || (id === 1 ? {role: 'wafer'} : id === 2 ? {role: 'reticle', oneSide: true} : lv.def || FLAT);
+  const adj = (GSTATE.adj[lv.id] || {})[id] || {};
+  return Object.assign({turn: c.turn || 0, lock: c.lock, oneSide: c.oneSide !== undefined ? c.oneSide : id !== 0, size: 40, refl: 100, target: 0}, lv.all || {}, spec, adj);
+}
 
 for (const k of Object.keys(DEFAULTS)) {
   const el = $(k); if (!el) continue;
@@ -336,7 +349,7 @@ let tableH = null;
 let layoutFrame = null;   // the last camera -> world fit of the layout (see detectAndTrack)
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); imprints.clear(); bestScore.clear(); U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); imprints.clear(); bestScore.clear(); if (GAME.on) { GAME.okSince = null; GAME.best = null; } U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -676,7 +689,7 @@ function tagShouldShow(tr, id, cam) {
       const role = cubeCfg(id2).role, up = HALF + S.beamH / 1000;
       const parts = [[t2.c, 0.035]];
       if (role === 'reticle') parts.push([add(t2.c, mul(U, up + 0.005)), 0.03], [add(t2.c, mul(U, (HALF + up) / 2)), 0.024]);   // the mask: a 40 mm square from 5 to 45 mm above the tile, wider and higher than the disc
-      else if (DISC_ROLES.has(role)) parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
+      else if (DISC_ROLES.has(role) || role === 'wall') parts.push([add(t2.c, mul(U, up)), 0.024], [add(t2.c, mul(U, (HALF + up) / 2)), 0.02]);
       else if (role === 'laser') parts.push([add(t2.c, mul(U, HALF + 0.018)), 0.03]);
       for (const [P, r] of parts) {
         if (P[2] < 0.03) continue;
@@ -803,13 +816,17 @@ $('calib').onclick = () => {
   api.opts(1.0, 0.0, 1, 1, 0, 1, 0);   // full-resolution quads: finds the slanted second face more often (slower)
 };
 
-// ---------- laser path ----------
-// Traced in the table plane (basis E1, E2 with U up), each element at its own height.
-// Curved mirrors: each mirror cube carries a spherical mirror of focal length f (mm; > 0 concave,
-// < 0 convex, 0 flat), radius of curvature 2f, its centre of curvature on the reflecting side.
-// The source sends a fan of rays (Divergence, half angle) in the table plane; each ray is traced
-// on its own, reflecting off the spherical surface at its own hit point (see traceBeams).
-// The reticle is flat; the wafer absorbs what reaches it (its spot is measured, see waferStats).
+// ---------- light path ----------
+// Traced in table coordinates: [x, y] along E1, E2 in the table plane and z, the height along U (W3 turns a
+// point or direction back into camera coordinates). In free play every ray stays level (it takes the height
+// of each element it meets) and a curved mirror is a true sphere: radius of curvature 2f, its centre on the
+// reflecting side. Game levels whose light also spreads up and down (lv.v3) are traced in 3D, and levels use
+// ideal elements: a mirror reflects as a flat one would and then bends each ray as a thin lens of focal
+// length f does, about the ray's own direction (sharp images, no aberrations); a lens does the same
+// without reflecting. A half-transparent mirror (cfg.split) sends part of each ray on and reflects the rest;
+// a grating (cfg.lpmm) sends a ray's first diffraction order (the one bent towards the normal) on, its zeroth order as a weaker branch.
+// The reticle is flat; the wafer absorbs what reaches it (its spot is measured, see waferStats); a camera
+// records the direction of what reaches it (its picture, see camImage).
 const F_DEFAULT = {3: -100, 4: -50, 5: 50, 6: 100};
 let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w: spot width (mm), p: light on it, open: rays not blocked by the mask, inT: light inside the target, score (%)}
 // The wafer's target: a band TARGET0 mm wide (the panel can change it) in the middle of its face. Score: the share of
@@ -835,218 +852,371 @@ function maskPattern(n, open) {     // each ray passes with odds open; at least 
   if (n === 1) b = [false];
   return b;
 }
-const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
+const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : GAME.on ? 0 : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
 const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${Math.round(f)}` : `f −${Math.round(-f)}`;
-// A disc's mirror: its radius of curvature R (m, 0 flat) and the half width hw over which it takes light. hw is
-// the real disc's (20 mm) unless the panel gives it a larger virtual size, to make alignment easier; on a
-// strongly curved mirror it stays below the radius, or the surface would bend round.
+// A disc's mirror: its radius of curvature R (m, 0 flat), focal length f (m; a lens or ideal mirror) and the half
+// width hw over which it takes light. hw is the real disc's (20 mm) unless the panel or the level gives it a larger
+// virtual size, to make alignment easier; on a strongly curved true sphere (free play) it stays below the radius.
 const discGeom = (id, cfg) => {
-  const f = cfg.role === 'mirror' ? focal(id, cfg) / 1000 : 0, R = Math.abs(f) > 1e-4 ? 2 * f : 0;
+  const f = cfg.role === 'mirror' || cfg.role === 'lens' ? focal(id, cfg) / 1000 : 0, R = cfg.role === 'mirror' && Math.abs(f) > 1e-4 ? 2 * f : 0;
   let hw = (cfg.size || 40) / 2000;
-  if (R) hw = Math.min(hw, 0.95 * Math.abs(R));
-  return {R, hw};
+  if (R && !GAME.on) hw = Math.min(hw, 0.95 * Math.abs(R));
+  return {R, f, hw};
 };
+const RAD = Math.PI / 180;
+// Light of a given wavelength (nm) as a hue (degrees), for a grating's rainbow.
+const lamHue = l => {
+  const T = [[400, 280], [440, 250], [480, 205], [520, 130], [560, 75], [590, 45], [630, 15], [690, 0]];
+  if (l <= T[0][0]) return T[0][1];
+  for (let i = 1; i < T.length; i++) if (l <= T[i][0]) return T[i - 1][1] + (T[i][1] - T[i - 1][1]) * (l - T[i - 1][0]) / (T[i][0] - T[i - 1][0]);
+  return 0;
+};
+// Small bundles: a centre and a ring of six (BUNDLE), or two rings (CONE13), in units of their outer radius.
+const BUNDLE = [[0, 0], ...[0, 1, 2, 3, 4, 5].map(k => [Math.cos(k * Math.PI / 3), Math.sin(k * Math.PI / 3)])];
+const CONE13 = [[0, 0], ...[0, 1, 2, 3, 4, 5].map(k => [0.5 * Math.cos(k * Math.PI / 3), 0.5 * Math.sin(k * Math.PI / 3)]),
+  ...[0, 1, 2, 3, 4, 5].map(k => [Math.cos((k + 0.5) * Math.PI / 3), Math.sin((k + 0.5) * Math.PI / 3)])];
+// The F of level 5 (mm, as seen from the front: x right, y up): its outline, and points along its strokes
+// (each a little light source when lit, see traceBeams).
+const F_POLY = [[-8, -12], [-4, -12], [-4, -1], [4, -1], [4, 3], [-4, 3], [-4, 8], [8, 8], [8, 12], [-8, 12]];
+const F_PTS = [...[-11, -8.25, -5.5, -2.75, 0, 2.75, 5.5, 8.25, 11].map(y => [-6, y]), [-2, 10], [1, 10], [4, 10], [7, 10], [-2, 1], [0.5, 1], [3, 1]];
+const DIFFUSE = 3;   // degrees: the F's points scatter light within this cone around the reticle's normal
+
+// The rays a source sends: {o: where they leave, rays: [{P, d, meta}], wide: drawn as one broad beam, sheet: light
+// drawn between neighbouring rays (wRef: their gap that counts as brightness 1)}. meta: i (index in a fan, for the
+// mask), col/row (neighbours), main (the ray the status line follows), obj (the object point it comes from), hue.
+function makeRays(L, lv) {
+  const cfg = L.cfg, sp = lv ? lv.src : {type: (cfg.beam || S.beam) === 'straight' ? 'straight' : 'fan',
+    div: cfg.div !== undefined ? cfg.div : S.div, n: Math.max(1, Math.round(cfg.rays !== undefined ? cfg.rays : S.rays))};
+  const D = [L.d[0], L.d[1], 0], Lp = [-L.d[1], L.d[0], 0], Up = [0, 0, 1];
+  const o = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT, L.p[2]];
+  const dir = (ah, av) => norm(add(add(D, mul(Lp, Math.tan(ah))), mul(Up, Math.tan(av))));
+  const at = (x, y, P = o) => add(add(P, mul(Lp, x)), mul(Up, y));
+  const rays = [], out = {o, rays, wide: false, sheet: false, wRef: 0, alpha: 1, n: 1};
+  const v3 = !!(lv && lv.v3);
+  if (sp.type === 'straight') { rays.push({P: o, d: D, meta: {i: 0, col: 0, row: 0, main: true}}); out.wide = true; }
+  else if (sp.type === 'fan') {
+    const n = sp.n || 15, dv = sp.div * RAD;
+    for (let i = 0; i < n; i++) rays.push({P: o, d: dir(n === 1 ? 0 : dv * (2 * i / (n - 1) - 1), 0), meta: {i, col: i, row: 0, main: i === (n - 1) >> 1, sheet: true}});
+    out.sheet = true; out.wRef = 0.1 * 2 * Math.max(dv, 0.002) / Math.max(1, n - 1);
+  } else if (sp.type === 'cone' || sp.type === 'beam') {   // a cone of light (diverging) or a parallel beam; with v3 round, else a flat fan
+    const k = sp.k || 4;
+    for (let iv = v3 ? -k : 0; iv <= (v3 ? k : 0); iv++) for (let iu = -k; iu <= k; iu++) {
+      if (iu * iu + iv * iv > k * k + 0.5) continue;
+      const u = iu / k, v = iv / k, meta = {col: iu, row: iv, main: !iu && !iv, sheet: !iv};
+      rays.push(sp.type === 'cone' ? {P: o, d: dir(sp.div * RAD * u, sp.div * RAD * v), meta} : {P: at(sp.width / 2000 * u, sp.width / 2000 * v), d: D, meta});
+    }
+    out.sheet = true; out.wRef = sp.type === 'cone' ? 0.1 * Math.tan(sp.div * RAD / k) : sp.width / 2000 / k;
+  } else if (sp.type === 'scene') {   // a far-away scene: each of its points sends a parallel bundle, tilted by where it is seen
+    sp.obj.forEach(([ax, ay, hue], j) => { for (const [x, y] of BUNDLE) rays.push({P: at(x * sp.r / 1000, y * sp.r / 1000), d: dir(-ax * RAD, -ay * RAD), meta: {obj: j, hue, main: !j && !x && !y}}); });
+  } else if (sp.type === 'specimen') {   // a tiny object just in front of the holder: each of its points sends a cone of light
+    const P0 = add(o, mul(D, 0.002));
+    sp.obj.forEach(([ox, oy, hue], j) => { for (const [a, b] of CONE13) rays.push({P: at(ox / 1000, oy / 1000, P0), d: dir(a * sp.cone * RAD, b * sp.cone * RAD), meta: {obj: j, hue, main: !j && !a && !b}}); });
+  } else if (sp.type === 'white') {   // white light: one straight beam of seven colours
+    for (const lam of [410, 450, 490, 530, 570, 610, 650]) rays.push({P: o, d: D, meta: {lam, hue: lamHue(lam), col: 0, main: lam === 530}});
+    out.w = 2.5 / S.beamD; out.alpha = 0.7;   // thin enough that the colours show once they part
+  }
+  for (const r of rays) r.from = o;
+  out.n = rays.length;
+  if (!out.wide && !out.w) out.alpha = sp.obj ? Math.min(1, 5 / rays.length) : Math.min(1, 2.2 / Math.sqrt(rays.length));   // thin rays: together about as bright as one beam (bundles from many points overlap: dimmer)
+  return out;
+}
+
+let lastR = null;   // the last frame's trace results (for the game and the overlay)
 function traceBeams(now) {
   const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
   const to2 = v => [dot(v, E1), dot(v, E2)];
-  const to3 = (p, z) => add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, z));
+  const W3 = P => add(add(mul(E1, P[0]), mul(E2, P[1])), mul(U, P[2]));   // table coordinates -> camera (points and directions)
   const beamUp = HALF + S.beamH / 1000;
-  const mirrors = [], lasers = [];
+  const lv = GAME.on ? GAME.lv : null, v3 = !!(lv && lv.v3), ideal = !!lv;
+  const els = [], lasers = [];
   for (const [id, tr] of tracks) {
     if (!tr.confirmed) continue;
     const cfg = cubeCfg(id);
     const X2 = to2(tr.X), a0 = Math.atan2(X2[1], X2[0]);
-    const el = {id, p: to2(tr.c), z: dot(tr.c, U) + beamUp, cfg};
-    if (DISC_ROLES.has(cfg.role)) {
-      const a = a0 + discRot(cfg);
-      el.T = [Math.cos(a), Math.sin(a)]; el.N = [-Math.sin(a), Math.cos(a)];
-      el.kind = cfg.role;
-      Object.assign(el, discGeom(id, cfg));
-      if (el.R) el.C = [el.p[0] + el.N[0] * el.R, el.p[1] + el.N[1] * el.R];
-      mirrors.push(el);
-    } else if (cfg.role === 'laser') {
-      const a = a0 + cfg.turn * Math.PI / 2 + (cfg.aim || 0) * Math.PI / 180;   // aim: the panel's trim of the direction
+    const el = {id, cfg, kind: cfg.role, p: [...to2(tr.c), dot(tr.c, U) + beamUp]};
+    if (cfg.role === 'laser') {
+      const a = a0 + cfg.turn * Math.PI / 2 + (cfg.aim || 0) * RAD;   // aim: the panel's trim of the direction
       el.d = [Math.cos(a), Math.sin(a)];
-      el.div = (cfg.div !== undefined ? cfg.div : S.div) * Math.PI / 180;   // half angle of its fan
-      el.n = Math.max(1, Math.round(cfg.rays !== undefined ? cfg.rays : S.rays));   // its rays
       el.hue = (cfg.hue !== undefined ? cfg.hue : HUE0) - HUE0;   // its colour: a turn of the purple's hue (degrees)
       el.on = cfg.on !== false;
       lasers.push(el);
+    } else if (cfg.role === 'wall') {   // a virtual wall standing across the cube (along its Y)
+      const a = a0 + cfg.turn * Math.PI / 2 + Math.PI / 2;
+      el.T = [Math.cos(a), Math.sin(a), 0]; el.N = [-Math.sin(a), Math.cos(a), 0]; el.Zs = [0, 0, 1];
+      el.hw = (cfg.len || 150) / 2000; el.R = 0; el.f = 0;
+      els.push(el);
+    } else if (DISC_ROLES.has(cfg.role) && cfg.role !== 'screen') {
+      const a = a0 + discRot(cfg), v = v3 ? (cfg.fineV || 0) * RAD : 0;   // fineV: tilts the disc's normal up or down
+      const N0 = [-Math.sin(a), Math.cos(a), 0];
+      el.T = [Math.cos(a), Math.sin(a), 0];
+      el.N = [N0[0] * Math.cos(v), N0[1] * Math.cos(v), Math.sin(v)];
+      el.Zs = [-N0[0] * Math.sin(v), -N0[1] * Math.sin(v), Math.cos(v)];
+      const g = discGeom(id, cfg);
+      el.hw = g.hw; el.f = g.f; el.R = ideal ? 0 : g.R;
+      if (el.R) el.C = add(el.p, mul(el.N, el.R));
+      els.push(el);
     }
   }
-  const d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
-  const unit = a => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
-  const rot = (v, c, s) => [v[0] * c - v[1] * s, v[0] * s + v[1] * c];
-  // The point of a mirror's surface at tangential offset s, and the surface normal there (towards the reflecting side).
-  const surf = (m, s) => {
-    if (!m.R) return {q: [m.p[0] + m.T[0] * s, m.p[1] + m.T[1] * s], n: m.N};
-    const sg = Math.sign(m.R), h = Math.sqrt(Math.max(0, m.R * m.R - s * s));
-    const q = [m.C[0] + m.T[0] * s - m.N[0] * sg * h, m.C[1] + m.T[1] * s - m.N[1] * sg * h];
-    return {q, n: unit([sg * (m.C[0] - q[0]), sg * (m.C[1] - q[1])])};
-  };
-  // A ray against a mirror's surface (the whole sphere, or the plane): hit point, normal, offset s; null if it misses
-  const hitMirror = (p, d, m) => {
+  // A ray against an element's surface (the whole sphere, or the plane) and its aperture: hit point q, offset r from
+  // the centre, s along the face, h up it; null if it misses. Level rays (in the plane) are tested at the element's height.
+  const hitEl = (P, d, m) => {
+    const Pp = v3 ? P : [P[0], P[1], m.p[2]];
     let t;
-    if (!m.R) {
-      const den = d2(d, m.N); if (Math.abs(den) < 1e-9) return null;
-      t = d2([m.p[0] - p[0], m.p[1] - p[1]], m.N) / den;
-    } else {
-      const w = [p[0] - m.C[0], p[1] - m.C[1]], b = d2(d, w), c = d2(w, w) - m.R * m.R, disc = b * b - c;
+    if (m.R) {
+      const w = sub(Pp, m.C), b = dot(d, w), c = dot(w, w) - m.R * m.R, disc = b * b - c;
       if (disc < 0) return null;
-      let best = null;   // the intersection on the cap near the vertex, not the far side of the sphere
+      let bt = null, be = 0;   // the intersection on the cap near the vertex, not the far side of the sphere
       for (const tt of [-b - Math.sqrt(disc), -b + Math.sqrt(disc)]) {
         if (tt <= 1e-4) continue;
-        const q = [p[0] + d[0] * tt, p[1] + d[1] * tt], e = Math.hypot(q[0] - m.p[0], q[1] - m.p[1]);
-        if (!best || e < best.e) best = {tt, e};
+        const e = len(sub(add(Pp, mul(d, tt)), m.p));
+        if (bt === null || e < be) { bt = tt; be = e; }
       }
-      if (!best) return null;
-      t = best.tt;
+      if (bt === null) return null;
+      t = bt;
+    } else {
+      const den = dot(d, m.N); if (Math.abs(den) < 1e-9) return null;
+      t = dot(sub(m.p, Pp), m.N) / den;
     }
     if (!(t > 1e-4)) return null;
-    const q = [p[0] + d[0] * t, p[1] + d[1] * t], s = d2([q[0] - m.p[0], q[1] - m.p[1]], m.T);
-    return {t, q, s, n: surf(m, s).n};
+    const q = add(Pp, mul(d, t)), r = sub(q, m.p), s = dot(r, m.T), h = dot(r, m.Zs);
+    if ((m.kind === 'wall' || !v3) ? Math.abs(s) > m.hw : s * s + h * h > m.hw * m.hw) return null;
+    return {t, q, r, s, h};
   };
-  const segs = [], flares = [], sheets = [];
+  // An ideal thin lens of focal length m.f (m). Its axis runs along the beam: from the centre of the element (or
+  // source) the light came from through this one's centre (for a mirror: that line reflected). The lens stands square
+  // to that axis through the centre, whatever way the disc itself stands (a mirror at 45 degrees focuses as sharply as
+  // one square to the beam): a ray (q: where it meets the element, d: its direction, after the reflection) is bent
+  // where its line crosses that plane, h from the axis: its slope to the axis changes by -h/f. Returns the new
+  // direction and where it leaves the element's plane.
+  const focus = (q, d, m, from) => {
+    let A = norm(sub(m.p, from));
+    if (m.kind !== 'lens') A = sub(A, mul(m.N, 2 * dot(A, m.N)));
+    if (!v3) A = norm([A[0], A[1], 0]);
+    const da = dot(d, A);
+    if (da < 0.05) return {d, P: q};   // against the axis: left alone
+    const qa = add(q, mul(d, dot(sub(m.p, q), A) / da)), h = sub(qa, m.p);
+    let nd = norm(add(A, sub(sub(mul(d, 1 / da), A), mul(h, 1 / m.f))));
+    if (!v3) nd = norm([nd[0], nd[1], 0]);
+    const den = dot(nd, m.N), t = Math.abs(den) > 1e-6 ? dot(sub(m.p, qa), m.N) / den : 0;
+    return {d: nd, P: Math.abs(t) < 0.05 ? add(qa, mul(nd, t)) : q};
+  };
+
+  const segs = [], flares = [], sheets = [], recs = [], lit = new Map(), paths = [];
+  for (const m of els) if (m.kind === 'reticle' && m.cfg.fmask) lit.set(m, []);
   // A glow where light meets a mirror only shows if that side of the disc faces the camera (camera at the origin);
   // seen from behind, the disc hides it.
-  const seen = (P, m, side) => dot(add(mul(E1, m.N[0] * side), mul(E2, m.N[1] * side)), P) < 0;
-  const on = lasers.filter(L => L.on), sent = on.reduce((t, L) => t + L.n, 0);
-  const wHits = new Map();   // wafer -> [offset along its face, height above its centre] of the rays landing on it
-  waferStats = new Map();
-  for (const m of mirrors) if (m.kind === 'wafer') waferStats.set(m.id, {n: 0, total: sent, w: 0, p: 0, inT: 0, open: sent, target: m.cfg.target !== undefined ? m.cfg.target : TARGET0, score: null});
-  for (const st of waferStats.values()) if (st.target > 0 && sent) st.score = 0;   // no light on it yet
+  const seenSide = (P, m, side) => dot(W3(mul(m.N, side)), W3(P)) < 0;
+  const on = lasers.filter(L => L.on);
   const dt = mask.lastT === null ? 0 : Math.min(0.1, (now - mask.lastT) / 1000); mask.lastT = now;
-  const ret = mirrors.find(m => m.kind === 'reticle'), rc = ret ? ret.cfg : {};   // the (first) reticle's panel settings
-  const useMask = S.mask && !!ret, open = (rc.open !== undefined ? rc.open : 50) / 100;
+  const ret = els.find(m => m.kind === 'reticle'), rc = ret ? ret.cfg : {};   // the (first) reticle's panel settings
+  const useMask = (lv ? !!lv.mask : S.mask) && !!ret, open = (rc.open !== undefined ? rc.open : 50) / 100;
   mask.rows = rc.rows || MASK_ROWS;
   const period = Math.floor(now / ((rc.period || MASK_PERIOD / 1000) * 1000));
   if (period !== mask.period || mask.open !== open) { mask.period = period; mask.open = open; mask.blocked = new Map(); }
-  for (const L of on) { const b = mask.blocked.get(L.id); if (!b || b.length !== L.n) mask.blocked.set(L.id, maskPattern(L.n, open)); }   // a pattern per source
-  let masked = 0;   // rays the mask blocked: not counted against the wafer's score
-  const row = ((period % mask.rows) + mask.rows) % mask.rows, rowOff = useMask ? ((mask.rows - 1) / 2 - row) * ROW_PITCH : 0;
-  for (const L of on) {
-    const nRays = L.n, blocked = mask.blocked.get(L.id), rayA = Math.min(1, 2.2 / Math.sqrt(nRays));   // thin rays: together about as bright as one beam
-    // Every ray is traced on its own (no mirror snap here): it reflects off the first disc it really
-    // meets, so a fan that only partly falls on a mirror splits - part is reflected, the rest runs on
-    // past the mirror and may meet other mirrors.
-    const src = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT];
-    flares.push({P: to3(src, L.z), s: 0.9, a: 1.2, top: true, h: L.hue});
-    const paths = [], hits = new Map();   // mirror -> [sum x, sum y, z, count] for a flare per lit mirror
-    for (let i = 0; i < nRays; i++) {
-      const a = nRays === 1 ? 0 : L.div * (2 * i / (nRays - 1) - 1);
-      let p = src, z = L.z, d = rot(L.d, Math.cos(a), Math.sin(a)), last = null, key = '', pA = 0.004;
-      // pA/pB: how far a ray's ends are drawn towards the camera, so a disc does not hide light on its lit side;
-      // on a disc seen from behind they are pushed back instead, or the rays would show through it
-      const path = [];
-      let viaRet = false;   // reflected by the reticle: tilted towards this exposure's row
-      let I = 1;            // the ray's intensity: each mirror reflects only its share
-      for (let bounce = 0; bounce < 30; bounce++) {
-        let best = null;
-        for (const m of mirrors) {
-          if (m === last) continue;
-          const h = hitMirror(p, d, m);
-          if (h && Math.abs(h.s) <= m.hw && (!best || h.t < best.t)) best = Object.assign(h, {m});
+  const row = ((period % mask.rows) + mask.rows) % mask.rows, rowOff = useMask && !v3 ? ((mask.rows - 1) / 2 - row) * ROW_PITCH : 0;
+  let budget = 20000, main = null, masked = 0, sent = 0;
+
+  // Every ray is traced on its own (no mirror snap here): it meets the first element in its way, so a fan that only
+  // partly falls on a mirror splits - part is reflected, the rest runs on past it. Branches (a half-transparent
+  // mirror, a grating's orders) go on a stack. Each piece of a ray's way is kept (path.segs) for drawing.
+  const trace = (L, list) => {
+    const hits = new Map();   // element -> [sum x, y, z, count, side, light] for a flare per lit element
+    const blocked = mask.blocked.get(L.id);
+    for (const ray of list) {
+      const stack = [{P: ray.P, d: ray.d, I: 1, Lp: 0, last: ray.last || null, from: ray.from || ray.P, key: '', seq: [], k: 0, viaRet: false, pa: 0.004}];
+      while (stack.length) {
+        const st = stack.pop();
+        let {P, d, I, Lp, last, from, key, seq, viaRet} = st, pA = st.pa, end = 'none';
+        // pA/pB: how far a ray's ends are drawn towards the camera, so a disc does not hide light on its lit side;
+        // on a disc seen from behind they are pushed back instead, or the rays would show through it
+        const path = {L, meta: ray.meta, gk: `${ray.meta.row || 0}|${st.k}|${key}`, segs: []};
+        paths.push(path);
+        for (let bounce = 0; ; bounce++) {
+          if (bounce >= 40 || --budget < 0) break;
+          let best = null, hous = null;
+          for (const m of els) {
+            if (m === last) continue;
+            const h = hitEl(P, d, m);
+            if (h && (!best || h.t < best.t)) { best = h; best.m = m; }
+          }
+          for (const o of lasers) {   // housings block light
+            if (o === L && bounce === 0 && !st.k) continue;
+            const t = rayBox([P[0], P[1]], [d[0], d[1]], o.p, o.d, 0.0195, 0.012);
+            if (t > 1e-3 && (!best || t < best.t)) { best = {t}; hous = o; }
+          }
+          if (!best || hous) {
+            const l = best ? best.t : S.maxLen;
+            key += hous ? '|h' + hous.id : '|end';
+            path.segs.push({A: P, B: add(P, mul(d, l)), fade: !best, key, pa: pA, pb: 0.004, I});
+            end = hous ? 'housing' : 'none';
+            break;
+          }
+          const m = best.m, side = dot(d, m.N) < 0 ? 1 : -1;
+          key += '|' + m.id;
+          const pB = seenSide(best.q, m, side) ? 0.004 : -0.003;
+          path.segs.push({A: P, B: best.q, key, pa: pA, pb: pB, I});
+          Lp += best.t; pA = pB;
+          const hm = hits.get(m) || [0, 0, 0, 0, side, 0];
+          const glow = (dz = 0) => { hm[0] += best.q[0]; hm[1] += best.q[1]; hm[2] += best.q[2] + dz; hm[3]++; hm[5] += I; hits.set(m, hm); };
+          if (m.kind === 'wafer' || m.kind === 'camera') {   // the end of the light path: absorbed, its spot measured
+            let h = v3 ? best.h : 0;
+            if (viaRet && rowOff) { h = rowOff; path.waf = true; }
+            glow(h - (v3 ? best.h : 0));
+            if (side > 0 || !lv) recs.push({m, s: best.s, h, I, L: Lp, seq, d, meta: ray.meta, key});
+            end = m.kind;
+            break;
+          }
+          if (m.kind === 'wall') { end = 'wall'; break; }
+          if (lit.has(m) && side > 0) { lit.get(m).push([best.s, best.h]); glow(); end = 'reticle'; break; }   // lights up the F
+          if (m.cfg.oneSide && side < 0 && m.kind !== 'lens') { end = 'back'; break; }   // its back: stops there
+          glow();
+          if (m.kind === 'reticle' && useMask && blocked && ray.meta.i !== undefined && blocked[ray.meta.i]) { masked++; end = 'mask'; break; }   // the mask is dark here
+          seq = seq.concat([m]);
+          let nd, Pn = best.q;
+          if (m.kind === 'lens') { nd = d; if (m.f) ({d: nd, P: Pn} = focus(best.q, d, m, from)); }
+          else {
+            const n = m.R ? norm(mul(sub(m.C, best.q), Math.sign(m.R))) : m.N;
+            nd = sub(d, mul(n, 2 * dot(d, n)));
+            if (ideal && m.f) ({d: nd, P: Pn} = focus(best.q, nd, m, from));
+            const branch = (dd, II, kk) => stack.push({P: best.q, d: dd, I: II, Lp, last: m, from: m.p, key: key + kk, seq, k: path.segs.length + st.k, viaRet, pa: pA});
+            if (m.cfg.lpmm) {   // grating: first order on, zeroth (the plain reflection) as a weaker branch
+              const t0 = dot(nd, m.T), g = t0 + (t0 >= 0 ? -1 : 1) * (ray.meta.lam || 550) * 1e-6 * m.cfg.lpmm, z = dot(nd, m.Zs), rr = 1 - g * g - z * z;   // the first order on the side towards the normal
+              if (rr > 0) {
+                branch(nd, I * 0.3, 'g0');
+                nd = add(add(mul(m.T, g), mul(m.Zs, z)), mul(m.N, Math.sqrt(rr) * Math.sign(dot(nd, m.N))));
+                I *= 0.7; key += 'g1';
+              }
+            }
+            if (m.cfg.split) { branch(d, I * m.cfg.split, 't'); I *= 1 - m.cfg.split; key += 'r'; }   // half-transparent: the transmitted part branches off
+            else I *= reflOf(m.cfg);
+          }
+          if (m.kind === 'reticle' && useMask && !viaRet) { viaRet = true; path.ret = path.segs.length; }
+          d = nd; P = Pn; last = m; from = m.p;
         }
-        let hous = null;
-        for (const o of lasers) {
-          if (o === L && bounce === 0) continue;
-          const t = rayBox(p, d, o.p, o.d, 0.0195, 0.012);
-          if (t > 1e-3 && (!best || t < best.t)) { best = {t}; hous = o; }
-        }
-        if (!best || hous) {
-          const l = best ? best.t : S.maxLen;
-          key += hous ? '|h' + hous.id : '|end';
-          path.push({A: p, B: [p[0] + d[0] * l, p[1] + d[1] * l], za: z, zb: z, fade: !best, key, pa: pA, pb: 0.004, I});
-          break;
-        }
-        const m = best.m;
-        key += '|m' + m.id;
-        const pB = seen(to3(best.q, m.z), m, d2(d, m.N) < 0 ? 1 : -1) ? 0.004 : -0.003;
-        path.push({A: p, B: best.q, za: z, zb: m.z, key, pa: pA, pb: pB, I});
-        pA = pB;
-        const hm = hits.get(m) || [0, 0, m.z, 0, d2(d, m.N) < 0 ? 1 : -1, 0];
-        if (m.kind === 'wafer') {   // the end of the light path: absorbed, its spot measured
-          const dz = viaRet ? rowOff : 0;
-          if (viaRet) { hm[2] = m.z + dz; path.waf = true; }
-          hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hm[5] += I; hits.set(m, hm);
-          if (!wHits.has(m)) wHits.set(m, []);
-          if (best.s * best.s + dz * dz <= Math.max(m.hw, R_MIRROR) ** 2 && Math.abs(dz) < R_MIRROR) wHits.get(m).push([best.s, dz, I]);
-          break;
-        }
-        if (m.cfg.oneSide && d2(d, m.N) > 0) break;   // its back: stops there
-        hm[0] += best.q[0]; hm[1] += best.q[1]; hm[3]++; hm[5] += I; hits.set(m, hm);
-        if (m.kind === 'reticle' && useMask && blocked[i]) { masked++; break; }   // the mask is dark here: blocked
-        I *= reflOf(m.cfg);
-        if (m.kind === 'reticle' && useMask && !viaRet) { viaRet = true; path.ret = path.length; }
-        const k = 2 * d2(d, best.n);
-        d = [d[0] - k * best.n[0], d[1] - k * best.n[1]];
-        p = best.q; z = m.z; last = m;
+        if (ray.meta.main && !main && L.real) main = {seq, end};
       }
-      paths.push(path);
     }
-    // The reticle's tilt: after it, a ray climbs (or sinks) evenly along its path, reaching its row's
-    // height at the wafer; a ray that misses the wafer climbs as steeply as those that hit it.
-    const segLen = g => Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
-    const after = path => path.slice(path.ret).reduce((l, g) => l + segLen(g), 0);
-    const wl = paths.filter(pp => pp.waf && pp.ret !== undefined).map(after);
-    const lRef = wl.length ? wl.reduce((x, y) => x + y) / wl.length : 0.2;
-    for (const path of paths) {
-      if (path.ret === undefined || !rowOff) continue;
-      const k = rowOff / (path.waf ? after(path) || lRef : lRef);
-      let c = 0;
-      for (let j = path.ret; j < path.length; j++) {
-        const g = path[j], l = segLen(g);
-        g.za += k * c; c += l; g.zb += k * c;
-      }
-    }
-    for (const [m, [x, y, z, n, side, sI]] of hits) {
-      const P = to3([x / n, y / n], z);
-      if (seen(P, m, side) && sI > 0.01) flares.push({P, s: m.kind === 'wafer' ? 0.8 : 1.1, a: (m.kind === 'wafer' ? 0.35 : 0.7) * Math.min(1, 2 * sI / nRays + 0.2 * sI / n), h: L.hue});   // faint on the wafer: its imprint shows through
-    }
-    for (const path of paths) {
+    return hits;
+  };
+  // The drawing: every piece of every ray, and (fans, cones' middle rows) the light between neighbouring rays.
+  const emit = (ps, src, L) => {
+    for (const path of ps) {
       let u = 0;
-      for (const g of path) {
-        const l = Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
-        segs.push({A: to3(g.A, g.za), B: to3(g.B, g.zb), u0: u, u1: u + l, fade: !!g.fade, w: S.rayD / S.beamD, a: (g.stray ? rayA * 0.6 : rayA) * g.I, pa: g.pa, pb: g.pb, h: L.hue});
+      const hue = path.meta.hue !== undefined ? path.meta.hue - HUE0 : L.hue;
+      for (const g of path.segs) {
+        const l = len(sub(g.B, g.A));
+        segs.push({A: W3(g.A), B: W3(g.B), u0: u, u1: u + l, fade: !!g.fade, w: src.w || (src.wide ? 0.7 : S.rayD / S.beamD), a: src.alpha * g.I, pa: g.pa, pb: g.pb, h: hue});
         u += l;
       }
     }
+    if (!src.sheet || !S.sheet) return;
     // --- the light between neighbouring rays: a sheet, brighter where the fan is narrow (a focus) ---
-    const wRef = 0.1 * 2 * Math.max(L.div, 0.002) / Math.max(1, nRays - 1);   // the gap between neighbouring rays 10 cm from the source: brightness 1
-    const dens = w => Math.min(3, wRef / Math.max(w, 1e-6));
-    for (let i = 0; i + 1 < paths.length; i++) {
-      const P = paths[i], Q = paths[i + 1];
-      for (let k = 0; k < Math.min(P.length, Q.length); k++) {
-        const g = P[k], h = Q[k];
-        if (g.key !== h.key) break;   // the two rays parted ways (one passed a mirror's edge): no light between them
-        const fade = g.fade || h.fade, Ik = (g.I + h.I) / 2;   // dimmer after lossy mirrors
-        if (Ik < 0.01) break;
-        const quad = (A1, A2, B1, B2, za, zb, fa, fb, qa1 = 0.003, qa2 = 0.003, qb1 = 0.003, qb2 = 0.003) => {
-          // split where the two rays cross (a focus between the mirrors)
-          const r = [B1[0] - A1[0], B1[1] - A1[1]], q = [B2[0] - A2[0], B2[1] - A2[1]], den = r[0] * q[1] - r[1] * q[0];
-          const w0 = [A2[0] - A1[0], A2[1] - A1[1]];
-          const t = Math.abs(den) > 1e-12 ? (w0[0] * q[1] - w0[1] * q[0]) / den : -1, uu = Math.abs(den) > 1e-12 ? (w0[0] * r[1] - w0[1] * r[0]) / den : -1;
-          const va = Math.hypot(w0[0], w0[1]), vb = Math.hypot(B2[0] - B1[0], B2[1] - B1[1]);
-          if (t > 0.001 && t < 0.999 && uu > 0.001 && uu < 0.999) {
-            const X = [A1[0] + r[0] * t, A1[1] + r[1] * t], zx = za + (zb - za) * t, fx = fa + (fb - fa) * t;
-            sheets.push([to3(A1, za), to3(A2, za), to3(X, zx), dens(va) * fa, dens(va) * fa, 3 * fx, qa1, qa2, 0.003, L.hue]);
-            sheets.push([to3(X, zx), to3(B1, zb), to3(B2, zb), 3 * fx, dens(vb) * fb, dens(vb) * fb, 0.003, qb1, qb2, L.hue]);
-          } else {
-            sheets.push([to3(A1, za), to3(A2, za), to3(B2, zb), dens(va) * fa, dens(va) * fa, dens(vb) * fb, qa1, qa2, qb2, L.hue]);
-            sheets.push([to3(A1, za), to3(B2, zb), to3(B1, zb), dens(va) * fa, dens(vb) * fb, dens(vb) * fb, qa1, qb2, qb1, L.hue]);
-          }
-        };
-        if (fade) {   // the open end: split into steps so the crossing test and the fade both hold
-          const n = 12;
-          for (let j = 0; j < n; j++) {
-            const f0 = j / n, f1 = (j + 1) / n, at = (g, f) => [g.A[0] + (g.B[0] - g.A[0]) * f, g.A[1] + (g.B[1] - g.A[1]) * f];
-            quad(at(g, f0), at(h, f0), at(g, f1), at(h, f1), g.za, g.za, (1 - f0) * Ik, (1 - f1) * Ik, j ? 0.003 : g.pa, j ? 0.003 : h.pa);
-          }
-        } else quad(g.A, h.A, g.B, h.B, g.za, g.zb, Ik, Ik, g.pa, h.pa, g.pb, h.pb);
+    const dens = w => Math.min(3, src.wRef / Math.max(w, 1e-6));
+    const hue = L.hue;
+    const quad = (A1, A2, B1, B2, fa, fb, qa1 = 0.003, qa2 = 0.003, qb1 = 0.003, qb2 = 0.003) => {
+      // split where the two rays cross (a focus between the mirrors)
+      const r = [B1[0] - A1[0], B1[1] - A1[1]], q = [B2[0] - A2[0], B2[1] - A2[1]], den = r[0] * q[1] - r[1] * q[0];
+      const w0 = [A2[0] - A1[0], A2[1] - A1[1]];
+      const t = Math.abs(den) > 1e-12 ? (w0[0] * q[1] - w0[1] * q[0]) / den : -1, uu = Math.abs(den) > 1e-12 ? (w0[0] * r[1] - w0[1] * r[0]) / den : -1;
+      const va = len(sub(A2, A1)), vb = len(sub(B2, B1));
+      if (t > 0.001 && t < 0.999 && uu > 0.001 && uu < 0.999) {
+        const X = lerp3(A1, B1, t), fx = fa + (fb - fa) * t;
+        sheets.push([W3(A1), W3(A2), W3(X), dens(va) * fa, dens(va) * fa, 3 * fx, qa1, qa2, 0.003, hue]);
+        sheets.push([W3(X), W3(B1), W3(B2), 3 * fx, dens(vb) * fb, dens(vb) * fb, 0.003, qb1, qb2, hue]);
+      } else {
+        sheets.push([W3(A1), W3(A2), W3(B2), dens(va) * fa, dens(va) * fa, dens(vb) * fb, qa1, qa2, qb2, hue]);
+        sheets.push([W3(A1), W3(B2), W3(B1), dens(va) * fa, dens(vb) * fb, dens(vb) * fb, qa1, qb2, qb1, hue]);
+      }
+    };
+    const groups = new Map();
+    for (const p of ps) if (p.meta.sheet && p.segs.length) { if (!groups.has(p.gk)) groups.set(p.gk, []); groups.get(p.gk).push(p); }
+    for (const list of groups.values()) {
+      list.sort((a, b) => a.meta.col - b.meta.col);
+      for (let i = 0; i + 1 < list.length; i++) {
+        const P = list[i], Q = list[i + 1];
+        if (Q.meta.col - P.meta.col !== 1) continue;
+        for (let k = 0; k < Math.min(P.segs.length, Q.segs.length); k++) {
+          const g = P.segs[k], h = Q.segs[k];
+          if (g.key !== h.key) break;   // the two rays parted ways (one passed a mirror's edge): no light between them
+          const fade = g.fade || h.fade, Ik = (g.I + h.I) / 2;   // dimmer after lossy mirrors
+          if (Ik < 0.01) break;
+          if (fade) {   // the open end: split into steps so the crossing test and the fade both hold
+            const n = 12;
+            for (let j = 0; j < n; j++) {
+              const f0 = j / n, f1 = (j + 1) / n;
+              quad(lerp3(g.A, g.B, f0), lerp3(h.A, h.B, f0), lerp3(g.A, g.B, f1), lerp3(h.A, h.B, f1), (1 - f0) * Ik, (1 - f1) * Ik, j ? 0.003 : g.pa, j ? 0.003 : h.pa);
+            }
+          } else quad(g.A, h.A, g.B, h.B, Ik, Ik, g.pa, h.pa, g.pb, h.pb);
+        }
       }
     }
+  };
+
+  for (const L of on) {
+    L.real = true;
+    const src = makeRays(L, lv);
+    if (src.rays.some(r => r.meta.i !== undefined)) {   // a mask pattern per source
+      const b = mask.blocked.get(L.id), n = src.rays.length;
+      if (!b || b.length !== n) mask.blocked.set(L.id, maskPattern(n, open));
+      sent += n;
+    } else sent += src.rays.length;
+    flares.push({P: W3(src.o), s: 0.9, a: 1.2, top: true, h: L.hue});
+    const p0 = paths.length, hits = trace(L, src.rays), mine = paths.slice(p0);
+    // The reticle's tilt: after it, a ray climbs (or sinks) evenly along its path, reaching its row's
+    // height at the wafer; a ray that misses the wafer climbs as steeply as those that hit it.
+    if (rowOff) {
+      const segLen = g => Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
+      const after = p => p.segs.slice(p.ret).reduce((l, g) => l + segLen(g), 0);
+      const wl = mine.filter(p => p.waf && p.ret !== undefined).map(after);
+      const lRef = wl.length ? wl.reduce((x, y) => x + y) / wl.length : 0.2;
+      for (const p of mine) {
+        if (p.ret === undefined) continue;
+        const k = rowOff / (p.waf ? after(p) || lRef : lRef);
+        let c = 0;
+        for (let j = p.ret; j < p.segs.length; j++) {
+          const g = p.segs[j], l = segLen(g);
+          g.A = [g.A[0], g.A[1], g.A[2] + k * c]; c += l; g.B = [g.B[0], g.B[1], g.B[2] + k * c];
+        }
+      }
+    }
+    for (const [m, [x, y, z, n, side, sI]] of hits) {
+      const P = [x / n, y / n, z / n];
+      if (seenSide(P, m, side) && sI > 0.01) flares.push({P: W3(P), s: m.kind === 'wafer' ? 0.8 : 1.1, a: (m.kind === 'wafer' ? 0.35 : 0.7) * Math.min(1, 2 * sI / src.n + 0.2 * sI / n), h: L.hue});   // faint on the wafer: its imprint shows through
+    }
+    emit(mine, src, L);
   }
-  for (const m of mirrors) if (m.kind === 'wafer' && imprints.has(m.id)) imprints.get(m.id).fade = m.cfg.fade || IMPRINT_FADE;
+  // A reticle with the F (level 5): every point of the F that the source lights scatters light out of the
+  // reticle's face, a small cone around its normal; the mirrors may image those points onto the wafer.
+  for (const [m, pts] of lit) {
+    m.litN = 0;
+    if (!pts.length) continue;
+    let s0 = Infinity, s1 = -Infinity, h0 = Infinity, h1 = -Infinity;
+    for (const [s, h] of pts) { s0 = Math.min(s0, s); s1 = Math.max(s1, s); h0 = Math.min(h0, h); h1 = Math.max(h1, h); }
+    const pad = 0.002, list = [];
+    F_PTS.forEach(([x, y], j) => {
+      const s = -x / 1000, h = y / 1000;   // seen from the front, right is -T
+      if (s < s0 - pad || s > s1 + pad || h < h0 - pad || h > h1 + pad) return;
+      m.litN++;
+      const P = add(add(m.p, mul(m.T, s)), mul(m.Zs, h)), tn = Math.tan(DIFFUSE * RAD);
+      for (const [a, b] of BUNDLE) list.push({P, d: norm(add(add(m.N, mul(m.T, a * tn)), mul(m.Zs, b * tn))), last: m, from: m.p, meta: {obj: j, hue: 45}});
+    });
+    const L = {id: 'F' + m.id, hue: 45 - HUE0, d: [m.N[0], m.N[1]]};
+    const p0 = paths.length;
+    trace(L, list);
+    emit(paths.slice(p0), {wide: false, sheet: false, alpha: Math.min(1, 6 / Math.max(1, list.length))}, L);
+  }
+
+  // --- the wafers: their spots, scores and imprints ---
+  waferStats = new Map();
+  for (const m of els) if (m.kind === 'wafer') waferStats.set(m.id, {n: 0, total: sent, w: 0, p: 0, inT: 0, open: sent, target: m.cfg.target !== undefined ? m.cfg.target : TARGET0, score: null});
+  for (const st of waferStats.values()) if (st.target > 0 && sent) st.score = 0;   // no light on it yet
+  const wHits = new Map();   // wafer -> [offset along its face, height above its centre, light] of the rays landing on it
+  for (const r of recs) {
+    if (r.m.kind !== 'wafer') continue;
+    if (!wHits.has(r.m)) wHits.set(r.m, []);
+    if (r.s * r.s + r.h * r.h <= Math.max(r.m.hw, R_MIRROR) ** 2 && Math.abs(r.h) < R_MIRROR) wHits.get(r.m).push([r.s, r.h, r.I]);
+  }
+  for (const m of els) if (m.kind === 'wafer' && imprints.has(m.id)) imprints.get(m.id).fade = m.cfg.fade || IMPRINT_FADE;
   for (const im of imprints.values()) {   // the imprint fades
     const dose = im.dose, k = dt / im.fade;
     for (let j = 0; j < dose.length; j++) if (dose[j] > 0) dose[j] = Math.max(0, dose[j] - k);
@@ -1059,6 +1229,7 @@ function traceBeams(now) {
     st.score = st.target > 0 && st.open > 0 ? Math.round(100 * st.inT / st.open) : null;
     if (st.score !== null) bestScore.set(m.id, Math.max(bestScore.get(m.id) || 0, st.score));
     st.w = ss.length ? (Math.max(...ss.map(x => x[0])) - Math.min(...ss.map(x => x[0]))) * 1000 : 0;
+    if (lv && lv.inter) continue;   // an interferometer shows its fringes instead
     const hw = Math.max(m.hw, R_MIRROR), nb = Math.round(2 * hw / WAFER_BIN);
     let im = imprints.get(m.id);
     if (!im || im.nb !== nb) { im = {hw, nb, fade: m.cfg.fade || IMPRINT_FADE, dose: new Float32Array(WAFER_VBINS * nb)}; imprints.set(m.id, im); }   // a new virtual size starts a new imprint
@@ -1068,8 +1239,163 @@ function traceBeams(now) {
       if (k >= 0 && k < nb && kz >= 0 && kz < WAFER_VBINS) dose[kz * nb + k] = Math.min(1, dose[kz * nb + k] + dt * Iv);
     }
   }
-  return {segs, flares, sheets};
+  const R = {recs, main, sent, masked, els, lasers: on, all: lasers, lit};
+  if (lv && lv.inter) R.inter = interference(recs, els, lv);
+  if (lit.size) R.fimg = fImage(recs, lit, lv);
+  if (lv && lv.cam) R.cam = camImage(recs, els, lv);
+  lastR = R;
+  return {segs, flares, sheets, R};
 }
+
+// Interference on a wafer (levels 6, 7): the rays that reach it are grouped into beams (one per way through the
+// mirrors); for each beam its optical path length over the wafer's face is fitted (a quadratic: a tilted, curved
+// wavefront), and where beams overlap their waves add up. The wavelength is simulated (tens of micrometres, the
+// wafer's panel can change it): with a real one, the millimetres of the tags' noise would scramble the fringes.
+// The overall phase is fixed at the wafer's centre for the same reason (a real interferometer's fringes drift
+// with every bit of vibration); the shape of the pattern - rings, straight fringes - is that of the real thing.
+const INTER_G = 64;
+function interference(recs, els, lv) {
+  const out = new Map();
+  for (const m of els) {
+    if (m.kind !== 'wafer') continue;
+    const groups = new Map();
+    let any = 0;
+    for (const r of recs) {
+      if (r.m !== m) continue;
+      any++;
+      if (lv.beamOk && !lv.beamOk(r.seq)) continue;
+      if (!groups.has(r.key)) groups.set(r.key, []);
+      groups.get(r.key).push(r);
+    }
+    const beams = [];
+    for (const rs of groups.values()) {
+      if (rs.length < 6) continue;
+      let ms = 0, mh = 0, sI = 0;
+      for (const r of rs) { ms += r.s * 1000; mh += r.h * 1000; sI += r.I; }
+      ms /= rs.length; mh /= rs.length;
+      const A = Array.from({length: 6}, () => new Array(6).fill(0)), b = new Array(6).fill(0);
+      let css = 0, chh = 0, csh = 0;
+      for (const r of rs) {
+        const s = r.s * 1000 - ms, h = r.h * 1000 - mh, v = [1, s, h, s * s, s * h, h * h], Lmm = r.L * 1000;
+        css += s * s; chh += h * h; csh += s * h;
+        for (let i = 0; i < 6; i++) { b[i] += v[i] * Lmm; for (let j = 0; j < 6; j++) A[i][j] += v[i] * v[j]; }
+      }
+      for (let i = 0; i < 6; i++) A[i][i] += 1e-6;
+      const c = solve(A, b);
+      if (!c) continue;
+      css = css / rs.length + 0.01; chh = chh / rs.length + 0.01; csh /= rs.length;
+      const det = css * chh - csh * csh;
+      if (!(det > 0)) continue;
+      const Lat = (s, h) => { const x = s - ms, y = h - mh; return c[0] + c[1] * x + c[2] * y + c[3] * x * x + c[4] * x * y + c[5] * y * y; };
+      beams.push({Lat, L0: Lat(0, 0), ms, mh, iss: chh / det, ihh: css / det, ish: -csh / det, amp: Math.sqrt(sI / (4 * Math.PI * Math.sqrt(det)))});
+    }
+    beams.sort((a, b) => b.amp - a.amp);
+    const G = INTER_G, Rw = Math.max(m.hw, R_MIRROR) * 1000, lam = (m.cfg.lam || 10) / 1000;   // mm
+    const val = new Float32Array(G * G), cov = new Uint8Array(G * G);
+    let maxA = 1e-9, n1 = new Array(beams.length).fill(0), n2 = 0, dMin = Infinity, dMax = -Infinity;
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const x = ((i + 0.5) / G * 2 - 1) * Rw, y = (1 - (j + 0.5) / G * 2) * Rw;
+      if (x * x + y * y > Rw * Rw) continue;
+      const s = -x, h = y;   // seen from the front, right is -T
+      let re = 0, im = 0, sa = 0, nc = 0, dl = [];
+      beams.forEach((B, k) => {
+        const ds = s - B.ms, dh = h - B.mh;
+        if (B.iss * ds * ds + 2 * B.ish * ds * dh + B.ihh * dh * dh > 4) return;
+        const Lr = B.Lat(s, h) - B.L0, ph = 2 * Math.PI * Lr / lam;
+        re += B.amp * Math.cos(ph); im += B.amp * Math.sin(ph); sa += B.amp; nc++; n1[k]++;
+        if (k < 2) dl.push(Lr);
+      });
+      if (!nc) continue;
+      if (dl.length === 2) { n2++; const v = dl[0] - dl[1]; dMin = Math.min(dMin, v); dMax = Math.max(dMax, v); }
+      val[j * G + i] = re * re + im * im; cov[j * G + i] = nc; maxA = Math.max(maxA, sa * sa);
+    }
+    for (let k = 0; k < val.length; k++) val[k] /= maxA;
+    const small = beams.length >= 2 ? Math.min(n1[0], n1[1]) : 0;
+    out.set(m.id, {G, Rw, val, cov, nb: beams.length, any, overlap: small ? n2 / small : 0, fringes: n2 ? (dMax - dMin) / lam : 0, lam: lam * 1000});
+  }
+  return out;
+}
+
+// An object point's light can arrive by several ways (part of its rays passing a mirror or lens, part missing it):
+// it is judged by the way most of its rays take. by: point -> way (key) -> [places].
+const addTo = (by, j, key, p) => {
+  if (!by.has(j)) by.set(j, new Map());
+  const w = by.get(j);
+  if (!w.has(key)) w.set(key, []);
+  w.get(key).push(p);
+};
+const mainWay = by => [...by].map(([j, w]) => [j, [...w.values()].reduce((a, b) => b.length > a.length ? b : a)]);
+// The F's image on the wafer (level 5): for each point of the F that reaches the wafer, where its light lands
+// (the middle of its rays, as seen from the wafer's front: x right, y up, mm) and how blurred (rms); compared with
+// the target, the F at lv.fscale of its size, upright as seen from the front.
+function fImage(recs, lit, lv) {
+  const m = [...lit.keys()][0], sc = lv ? lv.fscale || 0.5 : 0.5;
+  const by = new Map(), hits = [];
+  for (const r of recs) {
+    if (r.m.kind !== 'wafer' || r.meta.obj === undefined) continue;
+    const x = -r.s * 1000, y = r.h * 1000;
+    hits.push([x, y, r.meta.obj]);
+    addTo(by, r.meta.obj, r.key, [x, y]);
+  }
+  const pts = [];
+  for (const [j, l] of mainWay(by)) {
+    if (l.length < 3) continue;
+    const cx = l.reduce((t, p) => t + p[0], 0) / l.length, cy = l.reduce((t, p) => t + p[1], 0) / l.length;
+    const b = Math.sqrt(l.reduce((t, p) => t + (p[0] - cx) ** 2 + (p[1] - cy) ** 2, 0) / l.length);
+    pts.push({j, x: F_PTS[j][0], y: F_PTS[j][1], cx, cy, b});
+  }
+  const res = {n: pts.length, total: F_PTS.length, lit: m.litN || 0, hits, pts, sc, err: Infinity, blur: Infinity, mx: 0, my: 0, off: [0, 0]};
+  if (!pts.length) return res;
+  const mean = f => pts.reduce((t, p) => t + f(p), 0) / pts.length;
+  res.err = Math.sqrt(mean(p => (p.cx - sc * p.x) ** 2 + (p.cy - sc * p.y) ** 2));
+  res.blur = mean(p => p.b);
+  const mx = mean(p => p.x), my = mean(p => p.y), mcx = mean(p => p.cx), mcy = mean(p => p.cy);
+  const vx = mean(p => (p.x - mx) ** 2), vy = mean(p => (p.y - my) ** 2);
+  res.mx = vx > 1 ? mean(p => (p.cx - mcx) * (p.x - mx)) / vx : 0;
+  res.my = vy > 1 ? mean(p => (p.cy - mcy) * (p.y - my)) / vy : 0;
+  res.off = [mcx - sc * mx, mcy - sc * my];
+  return res;
+}
+
+// What the camera sees (levels 9, 10): it is focused at infinity, so a ray's place in its picture is its direction
+// (x right, y up, as tangents of the angles from the camera's axis). Per object point: where its rays land and how
+// spread (blur); compared with the object itself: for a far-away scene its own angles, for a specimen the angles it
+// shows to an eye 250 mm away. The magnification is fitted per axis (negative: turned over).
+function camImage(recs, els, lv) {
+  const cam = els.find(m => m.kind === 'camera');
+  if (!cam) return null;
+  const sp = lv.src, obj = sp.obj;
+  const ref = j => sp.type === 'scene' ? [Math.tan(obj[j][0] * RAD), Math.tan(obj[j][1] * RAD)] : [obj[j][0] / 250, obj[j][1] / 250];
+  const hits = [], by = new Map();
+  for (const r of recs) {
+    if (r.m !== cam || r.meta.obj === undefined) continue;
+    const v = mul(r.d, -1), z = dot(v, cam.N);
+    if (z < 0.1) continue;
+    const p = [dot(v, cam.T) / z, dot(v, cam.Zs) / z];
+    hits.push([p[0], p[1], r.meta.obj]);
+    addTo(by, r.meta.obj, r.key, p);
+  }
+  const pts = [];
+  for (const [j, l] of mainWay(by)) {
+    if (l.length < 3) continue;
+    const cx = l.reduce((t, p) => t + p[0], 0) / l.length, cy = l.reduce((t, p) => t + p[1], 0) / l.length;
+    const b = Math.sqrt(l.reduce((t, p) => t + (p[0] - cx) ** 2 + (p[1] - cy) ** 2, 0) / l.length);
+    const [ox, oy] = ref(j);
+    pts.push({j, ox, oy, cx, cy, b});
+  }
+  const res = {hits, pts, n: pts.length, total: obj.length, M: 0, mx: 0, my: 0, blur: Infinity};
+  if (pts.length < 3) return res;
+  const mean = f => pts.reduce((t, p) => t + f(p), 0) / pts.length;
+  const mx = mean(p => p.ox), my = mean(p => p.oy), mcx = mean(p => p.cx), mcy = mean(p => p.cy);
+  const vx = mean(p => (p.ox - mx) ** 2), vy = mean(p => (p.oy - my) ** 2);
+  res.mx = vx > 0 ? mean(p => (p.cx - mcx) * (p.ox - mx)) / vx : 0;
+  res.my = vy > 0 ? mean(p => (p.cy - mcy) * (p.oy - my)) / vy : 0;
+  res.M = (Math.abs(res.mx) + Math.abs(res.my)) / 2;
+  const half = Math.max(...obj.map((o, j) => Math.hypot(...ref(j))));
+  res.blur = res.M > 0 ? mean(p => p.b) / (res.M * half) : Infinity;   // blur relative to the image's size
+  return res;
+}
+
 // 2D ray against an oriented rectangle (centre c, axis a, half sizes hx, hy); entry distance or -1
 function rayBox(p, d, c, a, hx, hy) {
   const b = [-a[1], a[0]], r = [p[0] - c[0], p[1] - c[1]];
@@ -1081,6 +1407,337 @@ function rayBox(p, d, c, a, hx, hy) {
     t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
   }
   return t1 >= t0 && t0 > 0 ? t0 : -1;
+}
+
+// ---------- game: levels ----------
+// A level sets what every cube is (its role, focal length, size...) and what the source sends; the cubes'
+// physical setup (how a tile is turned, lock) stays the player's. Its check looks at the traced light every
+// frame and says how far the player is; once it holds for lv.hold seconds the level is complete and the next
+// one starts (unless the player stays). Fine adjustments made in a level's cube panels are kept per level.
+const FLAT = {role: 'mirror', f: 0};
+const mir = (f, size = 40, more) => Object.assign({role: 'mirror', f, size}, more);
+// Level 9: a far-away house (angles in degrees as seen from the source, hue); level 10: a tiny cell (mm, hue).
+const HOUSE = [[-1, -1, 50], [-0.33, -1, 50], [0.33, -1, 50], [1, -1, 50], [1, -0.3, 50], [1, 0.4, 50], [-1, 0.4, 50], [-1, -0.3, 50],
+  [-0.5, 0.8, 0], [0, 1.2, 0], [0.5, 0.8, 0], [0.62, 1.05, 30], [0.35, -0.55, 210], [-1.5, 1.3, 40]];
+const CELL = [...[0, 1, 2, 3, 4, 5, 6, 7].map(k => [1.5 * Math.cos(k * Math.PI / 4), 1.5 * Math.sin(k * Math.PI / 4), 120]), [-0.4, 0.3, 300], [2.0, -0.45, 185], [2.5, -0.15, 185]];
+const LENS = f => ({role: 'lens', f, size: 60});
+const HOUSE_LINES = [[0, 1, 2, 3, 4, 5, 6, 7, 0], [6, 8, 9, 10, 5]], CELL_LINES = [[0, 1, 2, 3, 4, 5, 6, 7, 0], [0, 9, 10]];   // drawn between the points on the TV
+const kinds = seq => seq.map(e => e.kind === 'reticle' ? 'R' : e.kind === 'lens' ? 'L' : 'M').join('');
+const onWafer = R => R.recs.filter(r => r.m.kind === 'wafer');
+const ENDS = {none: 'nothing', housing: 'the laser housing', back: 'the back of a mirror', wall: 'the wall', wafer: 'the wafer', camera: 'the camera', mask: 'the mask', reticle: 'the reticle'};
+const beamText = R => !R.main ? 'Show the laser (#0) and switch it on' : 'Beam: laser → ' + R.main.seq.map(e => `#${e.id} → `).join('') + ENDS[R.main.end];
+const viaText = seq => 'laser → ' + seq.map(e => `#${e.id} → `).join('') + 'wafer';
+const splits = seq => seq.filter(e => e.cfg.split);
+function interCheck(R, what) {
+  const it = R.inter && [...R.inter.values()][0];
+  if (!it) return {msg: 'Show the wafer (#1)'};
+  if (it.nb < 2) return {msg: it.nb ? `One beam reaches the wafer${what}; bring the other arm's light there too` : it.any ? `Light reaches the wafer, but not ${what.trim()}` : beamText(R)};
+  if (it.overlap < 0.3) return {msg: `Two beams on the wafer, but they hardly overlap (${Math.round(it.overlap * 100)}%): line them up`};
+  const n = Math.round(it.fringes), pct = Math.round(it.overlap * 100);
+  return {ok: true, msg: n < 1 ? `Interference! The two waves match: the overlap (${pct}%) is evenly lit - tilt a mirror a little for fringes`
+    : `Interference! About ${n} fringe${n > 1 ? 's' : ''} across the overlap (${pct}%)`};
+}
+function camCheck(R, minM, naked) {
+  const c = R.cam;
+  if (!c) return {msg: 'Show the camera (#1)'};
+  if (c.n < 0.8 * c.total) return {msg: c.n ? `The camera sees ${c.n} of the ${c.total} points of the ${naked ? 'specimen' : 'house'}: bring all of its light in` : 'Bring the light into the camera (#1)'};
+  const sharp = c.blur <= 0.12, turn = c.M < 0.3 ? '' : (c.mx < 0 && c.my < 0) ? ', upside down' : c.mx < 0 ? ', mirrored left-right' : c.my < 0 ? ', mirrored top-bottom' : '';
+  if (c.M < 0.3) return {score: 0, msg: 'The camera sees only a blur: its light is not parallel (a camera focused far away needs parallel light from every point)'};
+  return {ok: c.M >= minM && sharp, score: Math.round(c.M * 10) / 10,
+    msg: `Magnification ${c.M.toFixed(1)}×${naked ? ' (vs. the eye at 250 mm)' : ''}, ${minM}× needed · ${sharp ? 'sharp' : c.blur > 1 ? 'very blurred' : `blurred (${Math.round(c.blur * 100)}%)`}${turn}`};
+}
+const segCross = (a, b, c, d) => {   // do 2D segments ab and cd cross?
+  const o = (p, q, r) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+  return o(a, b, c) !== o(a, b, d) && o(c, d, a) !== o(c, d, b);
+};
+
+const LEVELS = [
+  {id: 'one', name: 'One mirror', src: {type: 'straight'}, def: FLAT, cubes: {2: FLAT}, hold: 1,
+    goal: 'Bounce the laser off one mirror onto the wafer.',
+    intro: '<p>The laser (#0) sends a straight beam. Stand a mirror in its way so that the beam reflects <b>once</b> and lands on the wafer (#1).</p>',
+    tip: 'tap a cube to see which way it faces; a mirror reflects on its front only.',
+    check: R => {
+      const w = onWafer(R), good = w.find(r => r.seq.length === 1);
+      if (good) return {ok: true, msg: viaText(good.seq)};
+      if (w.length) return {msg: w[0].seq.length ? `The beam reaches the wafer over ${w[0].seq.length} mirrors: use just one` : 'The beam goes straight to the wafer: bounce it off a mirror first'};
+      return {msg: beamText(R)};
+    }},
+  {id: 'reticle', name: 'Via the reticle', src: {type: 'straight'}, def: FLAT, cubes: {2: {role: 'reticle', oneSide: true}}, hold: 1, need: [0, 1, 2],
+    goal: 'Laser → mirror → reticle → mirror → wafer.',
+    intro: '<p>As in a lithography machine, the light passes the reticle (#2, the mask, a flat mirror) on its way. Make the beam go from the laser to a mirror, then the reticle, then another mirror and finally the wafer.</p>',
+    check: R => {
+      const w = onWafer(R), good = w.find(r => kinds(r.seq) === 'MRM');
+      if (good) return {ok: true, msg: viaText(good.seq)};
+      return {msg: (w.length ? `The beam reaches the wafer over ${w[0].seq.map(e => '#' + e.id).join(', ') || 'nothing'}` : beamText(R)) + ' · needed: mirror → reticle → mirror → wafer'};
+    }},
+  {id: 'pingpong', name: 'Ping-pong', src: {type: 'straight'}, def: mir(0, 60), cubes: {2: mir(0, 60)}, hold: 1.5, best: 'bounces',
+    goal: 'Bounce the beam at least 4 times between just two mirrors, then onto the wafer. How many can you do?',
+    intro: '<p>Use <b>only two mirrors</b>. Make the beam bounce back and forth between them as often as you can - at least <b>4 times</b> - and then land on the wafer.</p><p>The mirrors act 60 mm wide here (the dashed line).</p>',
+    tip: 'two mirrors facing each other at a small angle make a narrowing corridor.',
+    check: R => {
+      let best = null;
+      for (const r of onWafer(R)) {
+        const ids = new Set(r.seq.map(e => e.id));
+        if (ids.size <= 2 && (!best || r.seq.length > best.seq.length)) best = r;
+      }
+      if (!best) {
+        const w = onWafer(R)[0];
+        return {msg: w ? `That uses ${new Set(w.seq.map(e => e.id)).size} mirrors: only two allowed` : beamText(R)};
+      }
+      const n = best.seq.length, who = [...new Set(best.seq.map(e => '#' + e.id))].join(' and ');
+      return {ok: n >= 4, score: n, msg: `${n} bounce${n === 1 ? '' : 's'}${who ? ' between ' + who : ''}, then the wafer${n < 4 ? ' (4 needed)' : ''}`};
+    }},
+  {id: 'twice', name: 'Twice around', src: {type: 'straight'}, def: mir(0, 120), cubes: {2: mir(0, 120)}, hold: 1,
+    goal: 'Mirror A → B → C → A → B → C, then the wafer.',
+    intro: '<p>Send the beam around a triangle of three mirrors <b>twice</b>: from mirror A to B to C, back to A, to B and C again, and only then to the wafer.</p><p>The mirrors act 120 mm wide here, and a mirror\'s panel has a <i>tilt trim</i>.</p>',
+    tip: 'after one round the beam comes back parallel but shifted: let the wafer catch it just past the edge of mirror A.',
+    check: R => {
+      for (const r of onWafer(R)) {
+        const s = r.seq.map(e => e.id);
+        if (s.length === 6 && new Set(s.slice(0, 3)).size === 3 && s.every((x, i) => i < 3 || x === s[i - 3])) return {ok: true, msg: viaText(r.seq)};
+      }
+      return {msg: beamText(R) + ' · needed: A → B → C → A → B → C → wafer'};
+    }},
+  {id: 'printF', name: 'Print the F', v3: true, src: {type: 'cone', div: 8, k: 4}, def: FLAT, fscale: 0.5, inset: 'F', hold: 1.5, need: [0, 1, 2],
+    cubes: {2: {role: 'reticle', fmask: true, oneSide: true}, 3: mir(50, 100), 4: mir(40, 100), 5: mir(0, 100), 6: mir(-100, 100), 7: mir(100, 100)},
+    goal: 'Image the reticle\'s F onto the F outline on the wafer: half size, upright, sharp.',
+    intro: '<p>The reticle (#2) carries an <b>F</b>, 24 mm tall. Where the source (#0) lights it, it scatters light straight out of its face. The wafer (#1) shows a green F outline of <b>half that size</b>, upright as seen from its front.</p><p>Use the curved mirrors to project the F onto that outline: the right <b>size</b>, the right <b>way up</b> and <b>sharp</b>. The mirrors act 100 mm wide here. The view at the bottom right shows the wafer up close.</p>',
+    tip: 'one concave mirror makes an upside-down image (1/u + 1/v = 1/f, size v/u); a second imaging turns it upright again, and each extra flat mirror swaps left and right.',
+    check: R => {
+      const f = R.fimg;
+      if (!f || !f.lit) return {msg: 'Light up the reticle\'s F (#2) with the source (#0)'};
+      if (f.lit < 0.85 * F_PTS.length) return {msg: `Only part of the F is lit (${f.lit}/${F_PTS.length} points): aim the source at the reticle's middle`};
+      if (f.n < 0.85 * f.total) return {msg: f.n ? `Only ${f.n} of the ${f.total} points of the F reach the wafer` : 'Bring the light from the reticle over the mirrors to the wafer (#1)'};
+      const size = (Math.abs(f.mx) + Math.abs(f.my)) / 2 / f.sc, parts = [];
+      if (f.my < 0) parts.push('upside down');
+      if (f.mx < 0) parts.push('mirrored');
+      parts.push(`${size.toFixed(2)}× the outline's size`, `blur ${f.blur.toFixed(1)} mm`);
+      const off = Math.hypot(...f.off);
+      if (off > 1) parts.push(`${off.toFixed(0)} mm off`);
+      const ok = f.err <= 1.2 && f.blur <= 0.7;
+      return {ok, msg: ok ? 'The F sits on its outline, upright and sharp' : 'The F on the wafer: ' + parts.join(', ')};
+    }},
+  {id: 'michelson', name: 'Michelson interferometer', v3: true, src: {type: 'cone', div: 2.5, k: 4}, def: FLAT, inter: true, fine: true, inset: 'inter', hold: 1.5,
+    cubes: {2: FLAT, 3: {role: 'mirror', f: 0, split: 0.5, oneSide: false}},
+    beamOk: seq => splits(seq).length === 2,
+    goal: 'Split the light with the half mirror (#3), send it back from two mirrors and make the two beams interfere on the wafer.',
+    intro: '<p>Mirror #3 is <b>half-transparent</b>: it reflects half of the light and lets the other half through. Build a Michelson interferometer: the two halves each go to a mirror that sends them straight back, they meet again at #3, and from there both go to the wafer (#1), where they <b>interfere</b>.</p><p>The view at the bottom right shows the fringes. Different arm lengths give rings, a slight tilt straight fringes: try the <i>fine tilt</i> sliders in a mirror\'s panel.</p>',
+    tip: 'stand the two arm mirrors square to their beams (the yellow arrow in a mirror\'s panel along the beam).',
+    check: R => interCheck(R, ' after passing the half mirror twice')},
+  {id: 'machzehnder', name: 'Mach-Zehnder interferometer', v3: true, src: {type: 'cone', div: 2.5, k: 4}, def: FLAT, inter: true, fine: true, inset: 'inter', hold: 1.5,
+    cubes: {2: FLAT, 3: {role: 'mirror', f: 0, split: 0.5, oneSide: false}, 4: {role: 'mirror', f: 0, split: 0.5, oneSide: false}},
+    beamOk: seq => splits(seq).length === 2 && new Set(splits(seq).map(e => e.id)).size === 2,
+    goal: 'Split the light at #3, guide both halves over a mirror each and join them again at #4, then onto the wafer.',
+    intro: '<p>Mirrors #3 and #4 are <b>half-transparent</b>. Build a Mach-Zehnder interferometer: #3 splits the light into two arms, each arm has its own mirror, and #4 joins the arms again. Both beams leaving #4 towards the wafer (#1) must overlap there: they interfere.</p>',
+    tip: 'a rectangle: the half mirrors on two opposite corners, the full mirrors on the other two.',
+    check: R => interCheck(R, ' through both half mirrors')},
+  {id: 'euv', name: 'Deep EUV', src: {type: 'fan', div: 2, n: 15}, mask: true, all: {refl: 70}, def: FLAT, hold: 1.5, need: [0, 1, 2], best: 'score',
+    cubes: {1: {role: 'wafer', target: 5}, 2: {role: 'reticle', oneSide: true}, 3: mir(100), 4: mir(100), 5: mir(50), 6: mir(-100), 7: mir(0)},
+    goal: 'Source → 2 mirrors → reticle → 2 mirrors → wafer, with half of the light inside the target band.',
+    intro: '<p>The real thing: an EUV scanner. The light from the source goes over <b>two mirrors</b> to the reticle (#2), whose mask lets a changing part of it through, and over <b>two more mirrors</b> to the wafer.</p><p>Get at least <b>50%</b> of the light that passes the mask into the wafer\'s 5 mm target band (green marks). Each mirror reflects 70%, but here every ray that arrives counts.</p>',
+    tip: 'a concave mirror its focal length away from the source makes the light parallel; another concave one focuses parallel light at its focal length.',
+    check: R => {
+      const w = onWafer(R), good = w.filter(r => kinds(r.seq) === 'MMRMM'), open = R.sent - R.masked;
+      if (!good.length) return {msg: (w.length ? `Light reaches the wafer over ${w[0].seq.map(e => '#' + e.id).join(', ')}` : beamText(R)) + ' · needed: 2 mirrors → reticle → 2 mirrors → wafer'};
+      const inT = good.filter(r => Math.abs(r.s) <= 0.0025).length, pct = open ? Math.round(100 * inT / open) : 0;
+      return {ok: pct >= 50, score: pct, msg: `${pct}% of the light in the target band (50% needed)`};
+    }},
+  {id: 'telescope', name: 'Telescope', v3: true, src: {type: 'scene', obj: HOUSE, lines: HOUSE_LINES, r: 5}, cam: true, inset: 'tv', hold: 1.5, best: 'magnification',
+    cubes: {1: {role: 'camera', size: 60}, 2: {role: 'screen'}, 3: LENS(150), 4: LENS(30), 5: LENS(-30), 6: FLAT, 7: FLAT},
+    goal: 'Look at the far-away house through a telescope: at least 4× magnified and sharp, on the TV.',
+    intro: '<p>Cube #0 is a window to a <b>far-away scene</b>: a house. Cube #1 is a <b>camera</b> focused at infinity; what it sees is shown on the TV (#2, and the view at the bottom right). #3, #4 and #5 are <b>lenses</b> (f +150, +30 and −30 mm, acting 60 mm wide).</p><p>Pointed straight at the window, the camera sees a tiny house. Build a telescope - an objective and an eyepiece (ocular) - and put the camera behind the ocular: magnify the house <b>at least 4×</b>, sharp.</p>',
+    tip: 'Kepler: two convex lenses f1 + f2 apart (upside down, f1/f2 times). Galileo: a convex and a concave lens f1 − |f2| apart (upright).',
+    check: R => camCheck(R, 4, false)},
+  {id: 'microscope', name: 'Microscope', v3: true, src: {type: 'specimen', obj: CELL, lines: CELL_LINES, cone: 8}, cam: true, inset: 'tv', hold: 1.5, best: 'magnification',
+    cubes: {1: {role: 'camera', size: 60}, 2: {role: 'screen'}, 3: LENS(25), 4: LENS(50), 5: LENS(100), 6: FLAT, 7: FLAT},
+    goal: 'Look at the tiny cell through a microscope: at least 10× magnified (vs. the eye at 250 mm) and sharp.',
+    intro: '<p>Cube #0 now holds a <b>specimen</b>: a cell about 4 mm across, just in front of the holder. The camera (#1) is focused at infinity, so on its own it sees only a blur. #3, #4 and #5 are lenses (f +25, +50 and +100 mm).</p><p>Build a microscope: a strong objective just past its focal length from the specimen makes a large real image, and an ocular (eyepiece) turns that into parallel light for the camera. Reach <b>10×</b>, compared with looking at the cell from 250 mm.</p>',
+    tip: 'objective: specimen a little more than f away (1/u + 1/v = 1/f, image v/u times larger); ocular: its focal length behind that image.',
+    check: R => camCheck(R, 10, true)},
+  {id: 'wall', name: 'Around the wall', src: {type: 'straight'}, def: FLAT, cubes: {2: FLAT, 7: {role: 'wall', len: 150}}, hold: 1, need: [0, 1, 7],
+    goal: 'Put the wall (#7) between laser and wafer, and still get the beam onto the wafer.',
+    intro: '<p>Cube #7 carries a virtual <b>wall</b>, 150 mm long (drawn in red). Stand it right between the laser and the wafer, so the straight line from one to the other crosses it. Then get the beam <b>around</b> the wall to the wafer with the mirrors.</p>',
+    check: R => {
+      const wall = R.els.find(e => e.kind === 'wall'), waf = R.els.find(e => e.kind === 'wafer'), L = R.lasers[0];
+      if (!wall || !waf || !L) return {msg: beamText(R)};
+      const a = [wall.p[0] - wall.T[0] * wall.hw, wall.p[1] - wall.T[1] * wall.hw], b = [wall.p[0] + wall.T[0] * wall.hw, wall.p[1] + wall.T[1] * wall.hw];
+      const between = segCross([L.p[0], L.p[1]], [waf.p[0], waf.p[1]], a, b), hit = onWafer(R)[0];
+      if (!between) return {msg: 'First stand the wall (#7) between the laser and the wafer'};
+      return hit ? {ok: true, msg: 'Around the wall: ' + viaText(hit.seq)} : {msg: 'The wall stands in between · ' + beamText(R)};
+    }},
+  {id: 'pinpoint', name: 'Pinpoint', src: {type: 'fan', div: 6, n: 21}, def: FLAT, hold: 1.5, best: 'spot',
+    cubes: {2: FLAT, 3: mir(50), 4: mir(100), 5: mir(-50), 6: mir(75), 7: FLAT},
+    goal: 'Focus the diverging fan into a spot of 1 mm or less on the wafer, with at least 90% of the rays.',
+    intro: '<p>The source sends a wide fan (±6°). Use the curved mirrors to gather it into a <b>sharp spot</b> on the wafer: at most <b>1 mm</b> wide, with at least 90% of the rays on the wafer. The wafer\'s label shows the spot\'s width.</p>',
+    tip: 'a concave mirror images the source: 1/u + 1/v = 1/f (u, v from the mirror to source and wafer).',
+    check: R => {
+      const w = onWafer(R), n = w.length, total = R.sent;
+      if (!n) return {msg: beamText(R)};
+      const ss = w.map(r => r.s * 1000), width = Math.max(...ss) - Math.min(...ss);
+      return {ok: n >= 0.9 * total && width <= 1, score: -Math.round(width * 100) / 100,
+        msg: `${n}/${total} rays on the wafer, spot ${width.toFixed(2)} mm wide (1 mm or less needed)`};
+    }},
+  {id: 'expander', name: 'Beam expander', src: {type: 'beam', width: 6, k: 3}, def: mir(0, 60), hold: 1.5,
+    cubes: {2: mir(0, 60), 3: mir(50, 60), 4: mir(150, 60), 5: mir(-50, 60), 6: mir(0, 60), 7: mir(100, 60)},
+    goal: 'Widen the 6 mm laser beam to at least 3× its width, still parallel, onto the wafer.',
+    intro: '<p>The laser sends a <b>parallel</b> beam 6 mm wide. Make it <b>three times wider</b> (17 mm or more across the wafer) while keeping it <b>parallel</b> (rays within 0.5° of each other), with all rays on the wafer.</p>',
+    tip: 'two curved mirrors whose focal points coincide (f1 + f2 apart) widen the beam f2/f1 times.',
+    check: R => {
+      const w = onWafer(R), total = R.sent;
+      if (!w.length) return {msg: beamText(R)};
+      const ss = w.map(r => r.s * 1000), width = Math.max(...ss) - Math.min(...ss);
+      const an = w.map(r => Math.atan2(dot(r.d, r.m.T), -dot(r.d, r.m.N)) / RAD), spread = Math.max(...an) - Math.min(...an);
+      const ok = w.length === total && width >= 17 && spread <= 0.5;
+      return {ok, msg: `${w.length}/${total} rays, ${width.toFixed(1)} mm wide (${(width / 6).toFixed(1)}×), ${spread < 0.05 ? 'parallel' : `rays ${spread.toFixed(1)}° apart`}`};
+    }},
+  {id: 'tour', name: 'Grand tour', src: {type: 'straight'}, def: mir(0, 60), cubes: {2: {role: 'reticle', size: 60, oneSide: true}}, hold: 1, best: 'mirrors',
+    goal: 'Visit the reticle and every mirror (#2-#7) once each, then the wafer.',
+    intro: '<p>Take the beam on a tour of <b>all six</b>: the reticle (#2) and the mirrors #3-#7, each exactly once, in any order, and then to the wafer.</p>',
+    check: R => {
+      let best = null;
+      for (const r of onWafer(R)) if (!best || r.seq.length > best.seq.length) best = r;
+      const want = [2, 3, 4, 5, 6, 7];
+      if (best && best.seq.length === 6 && want.every(id => best.seq.filter(e => e.id === id).length === 1)) return {ok: true, msg: viaText(best.seq)};
+      const n = R.main ? new Set(R.main.seq.map(e => e.id).filter(id => want.includes(id))).size : 0;
+      return {score: n, msg: beamText(R) + ` · ${n}/6 visited`};
+    }},
+  {id: 'rainbow', name: 'Rainbow', src: {type: 'white'}, def: FLAT, cubes: {2: FLAT, 3: {role: 'mirror', f: 0, lpmm: 600}}, hold: 1.5,
+    goal: 'Split white light with the grating (#3) into a rainbow at least 12 mm wide on the wafer, all seven colours.',
+    intro: '<p>The source sends <b>white light</b>, seven colours in one beam. Mirror #3 is a <b>diffraction grating</b> (600 lines/mm): it sends every colour off at its own angle (and a weaker white reflection straight on).</p><p>Catch the whole rainbow on the wafer: <b>all seven colours</b>, spread over at least <b>12 mm</b>.</p>',
+    tip: 'the colours fan out from the grating: the further away the wafer, the wider the rainbow - but it must still fit.',
+    check: R => {
+      const w = onWafer(R).filter(r => /g1/.test(r.key));
+      if (!w.length) return {msg: onWafer(R).length ? 'White light on the wafer: send it over the grating (#3) first' : beamText(R)};
+      const lams = new Set(w.map(r => r.meta.lam)), ss = w.map(r => r.s * 1000), width = Math.max(...ss) - Math.min(...ss);
+      return {ok: lams.size === 7 && width >= 12, msg: `${lams.size}/7 colours on the wafer, rainbow ${width.toFixed(1)} mm wide (12 needed)`};
+    }},
+];
+
+const GSTATE = load('euvMirrors.game', {done: {}, adj: {}, best: {}});
+const GAME = {on: false, li: 0, lv: null, phase: 'off', okSince: null, prog: 0, best: null, msg: '', timer: null};
+
+function srcText(sp) {
+  return {straight: 'laser: a straight beam', fan: `source: a fan of ${sp.n} rays, ±${sp.div}°`, cone: `source: a cone of light, ±${sp.div}° sideways and up/down`,
+    beam: `laser: a parallel beam ${sp.width} mm wide`, scene: 'window to a far-away scene (a house)', specimen: 'specimen: a tiny cell (about 4 mm) at the front of the holder',
+    white: 'white light: a straight beam of seven colours'}[sp.type];
+}
+function cubeText(id, cfg, lv) {
+  const fs = f => `f ${f > 0 ? '+' : '−'}${Math.abs(f)} mm`;
+  switch (cfg.role) {
+    case 'laser': return lv ? srcText(lv.src) : 'source';
+    case 'mirror': return (cfg.split ? 'half-transparent mirror (beam splitter)' : cfg.lpmm ? `diffraction grating, ${cfg.lpmm} lines/mm` : !cfg.f ? 'flat mirror'
+      : `curved mirror ${fs(cfg.f)} (${cfg.f > 0 ? 'concave' : 'convex'})`) + (cfg.size && cfg.size !== 40 ? `, acts ${cfg.size} mm wide` : '');
+    case 'lens': return `lens ${fs(cfg.f)} (${cfg.f > 0 ? 'convex' : 'concave'})`;
+    case 'reticle': return cfg.fmask ? 'reticle with an F (scatters light out of its face)' : 'reticle (a flat mirror' + (lv && lv.mask ? ', with a changing mask)' : ')');
+    case 'wafer': return 'wafer' + (cfg.target ? `, target band ${cfg.target} mm` : '');
+    case 'camera': return 'camera, focused at infinity (its picture is on the TV)';
+    case 'screen': return 'TV screen';
+    case 'wall': return `wall (virtual, ${cfg.len || 150} mm long)`;
+    default: return 'not used';
+  }
+}
+// The short label under a cube in the picture.
+function cubeLabel(id, cfg) {
+  if (!GAME.on) return cfg.role === 'mirror' ? fLabel(focal(id, cfg)) : cfg.role;
+  switch (cfg.role) {
+    case 'mirror': return `#${id} ` + (cfg.split ? 'half mirror' : cfg.lpmm ? 'grating' : fLabel(cfg.f || 0));
+    case 'lens': return `#${id} lens ${fLabel(cfg.f || 0)}`;
+    case 'screen': return 'TV';
+    default: return `#${id} ${cfg.role}`;
+  }
+}
+
+function modal(html, buttons) {
+  clearInterval(GAME.timer); GAME.timer = null;
+  $('mBody').innerHTML = html;
+  const bb = $('mBtns'); bb.innerHTML = '';
+  for (const [text, fn, main] of buttons) {
+    const b = document.createElement('button'); b.textContent = text; if (main) b.className = 'main';
+    b.onclick = fn; bb.appendChild(b);
+  }
+  $('modal').style.display = 'flex';
+}
+function hideModal() {
+  clearInterval(GAME.timer); GAME.timer = null;
+  $('modal').style.display = 'none';
+  if (GAME.phase === 'intro') { GAME.phase = 'play'; GAME.okSince = null; }
+  if (GAME.phase === 'done') GAME.phase = 'free';
+}
+function startLevel(i) {
+  GAME.on = true; GAME.li = Math.max(0, Math.min(LEVELS.length - 1, i)); GAME.lv = LEVELS[GAME.li];
+  GAME.okSince = null; GAME.prog = 0; GAME.msg = ''; GAME.best = null;
+  imprints.clear(); bestScore.clear(); mask.blocked = new Map(); hideCfg();
+  GSTATE.cur = GAME.li; save('euvMirrors.game', GSTATE);
+  $('game').style.display = 'block';
+  $('gTitle').textContent = `Level ${GAME.li + 1}/${LEVELS.length} · ${GAME.lv.name}`;
+  $('gGoal').textContent = GAME.lv.goal;
+  showIntro();
+}
+function showIntro() {
+  const lv = GAME.lv;
+  GAME.phase = 'intro';
+  const list = [0, 1, 2, 3, 4, 5, 6, 7].map(id => `<li><b>#${id}</b> ${cubeText(id, cubeCfg(id), lv)}</li>`).join('');
+  modal(`<div class="lvno">Level ${GAME.li + 1} of ${LEVELS.length}${GSTATE.done[lv.id] ? ' · done ✓' : ''}</div><h2>${lv.name}</h2>${lv.intro}<ul class="cubes">${list}</ul>` +
+    (lv.tip ? `<p class="tip"><b>Tip:</b> ${lv.tip}</p>` : ''), [['Start ▶', hideModal, true], ['All levels', showLevels]]);
+}
+function freePlay() {
+  GAME.on = false; GAME.lv = null; GAME.phase = 'off';
+  $('game').style.display = 'none'; $('inset').style.display = 'none';
+  imprints.clear(); bestScore.clear(); mask.blocked = new Map(); hideCfg();
+}
+function showLevels() {
+  modal(`<h2>Levels</h2><div class="lvgrid">${LEVELS.map((lv, i) => `<button data-lv="${i}"${GAME.on && i === GAME.li ? ' class="on"' : ''}>${i + 1}. ${lv.name}${GSTATE.done[lv.id] ? ' <span class="ok">✓</span>' : ''}</button>`).join('')}</div>`,
+    [['Free play', () => { hideModal(); freePlay(); }], ['Close', hideModal]]);
+  for (const b of document.querySelectorAll('#mBody [data-lv]')) b.onclick = () => { startLevel(+b.dataset.lv); if (!source) startCamera(); };
+}
+function complete() {
+  const lv = GAME.lv, last = GAME.li === LEVELS.length - 1;
+  GAME.phase = 'done';
+  GSTATE.done[lv.id] = true; save('euvMirrors.game', GSTATE);
+  const next = () => startLevel(GAME.li + 1);
+  modal(`<div class="lvno">Level ${GAME.li + 1} of ${LEVELS.length}</div><h2>✓ ${lv.name}: done!</h2><p>${GAME.msg}</p>` +
+    (last ? '<p>That was the last level - well done! Try the others again, or free play.</p>' : `<p>Next: <b>${LEVELS[GAME.li + 1].name}</b></p>`),
+    last ? [['All levels', showLevels, true], ['Stay here', hideModal]] : [['Next level ▶', next, true], ['Stay here', hideModal], ['All levels', showLevels]]);
+  if (!last) {
+    let left = 6;
+    const b = $('mBtns').firstChild, tick = () => { b.textContent = `Next level ▶ (${left})`; };
+    tick();
+    GAME.timer = setInterval(() => { left--; if (left <= 0) next(); else tick(); }, 1000);
+  }
+}
+const ROLE_NAME = {laser: 'laser', mirror: 'mirror', reticle: 'reticle', wafer: 'wafer', lens: 'lens', camera: 'camera', screen: 'TV', wall: 'wall', none: 'not used'};
+function gameTick(R, now) {
+  if (!GAME.on || !GAME.lv) return;
+  const lv = GAME.lv, need = lv.need || [0, 1];
+  const missing = need.filter(id => !(tracks.get(id) && tracks.get(id).confirmed));
+  let r;
+  if (missing.length) r = {msg: 'Waiting for ' + missing.map(id => `#${id} (${ROLE_NAME[cubeCfg(id).role]})`).join(', ') + ' to show in the picture'};
+  else { try { r = lv.check(R) || {}; } catch (e) { console.error(e); r = {msg: ''}; } }
+  if (r.score !== undefined && (GAME.best === null || r.score > GAME.best)) {
+    GAME.best = r.score;
+    const b = GSTATE.best[lv.id];
+    if (b === undefined || r.score > b) { GSTATE.best[lv.id] = r.score; save('euvMirrors.game', GSTATE); }
+  }
+  if (r.ok && GAME.phase === 'play') {
+    if (GAME.okSince === null) GAME.okSince = now;
+    GAME.prog = Math.min(1, (now - GAME.okSince) / (1000 * (lv.hold || 1)));
+    GAME.msg = r.msg;
+    if (GAME.prog >= 1) complete();
+  } else if (!r.ok) { GAME.okSince = null; GAME.prog = 0; }
+  const best = lv.best && GSTATE.best[lv.id] !== undefined ? ` · best ${lv.best === 'spot' ? (-GSTATE.best[lv.id]).toFixed(2) + ' mm' : GSTATE.best[lv.id] + (lv.best === 'score' ? '%' : lv.best === 'magnification' ? '×' : '')}` : '';
+  const text = (r.ok ? '✓ ' : '') + (r.msg || '') + best;
+  if ($('gStatus').textContent !== text) { $('gStatus').textContent = text; $('gStatus').className = r.ok ? 'ok' : ''; }
+  $('gProg').firstChild.style.width = (GAME.phase === 'play' ? GAME.prog * 100 : r.ok ? 100 : 0) + '%';
+}
+$('gHelp').onclick = () => { if (GAME.on) showIntro(); };
+$('gLv').onclick = $('levelsBtn').onclick = showLevels;
+$('gNext').onclick = () => { if (GAME.on && GAME.li < LEVELS.length - 1) startLevel(GAME.li + 1); };
+$('modal').addEventListener('click', e => { if (e.target === $('modal')) hideModal(); });
+{
+  const sel = $('startLv');
+  LEVELS.forEach((lv, i) => { const o = document.createElement('option'); o.value = i; o.textContent = `${i + 1}. ${lv.name}${GSTATE.done[lv.id] ? ' ✓' : ''}`; sel.appendChild(o); });
+  sel.value = 0;
+  $('goGame').onclick = () => { startLevel(+sel.value); startCamera(); };
 }
 
 // ---------- WebGL rendering ----------
@@ -1260,7 +1917,102 @@ function cubeEdges(tr) {
   const v = [P(-1, -1, -1), P(1, -1, -1), P(1, 1, -1), P(-1, 1, -1), P(-1, -1, 1), P(1, -1, 1), P(1, 1, 1), P(-1, 1, 1)];
   return [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]].map(([a, b]) => [v[a], v[b]]);
 }
+// An image laid onto a face in the picture: P0, P1, P2 are where its top-left, top-right and bottom-left corners
+// land (an affine fit: close enough for a small face); clip: an outline to keep it inside.
+function imageOnto(img, P0, P1, P2, clip) {
+  if (!P0 || !P1 || !P2) return;
+  octx.save();
+  if (clip) { octx.beginPath(); clip.forEach((q, i) => q && (i ? octx.lineTo(q[0], q[1]) : octx.moveTo(q[0], q[1]))); octx.closePath(); octx.clip(); }
+  octx.transform((P1[0] - P0[0]) / img.width, (P1[1] - P0[1]) / img.width, (P2[0] - P0[0]) / img.height, (P2[1] - P0[1]) / img.height, P0[0], P0[1]);
+  octx.drawImage(img, 0, 0);
+  octx.restore();
+}
+// The interference pattern of a wafer as a picture (as seen from its front).
+const interCanvas = document.createElement('canvas');
+function interImage(it) {
+  const G = it.G, c = interCanvas;
+  if (c.width !== G) { c.width = G; c.height = G; }
+  const x = c.getContext('2d'), img = x.createImageData(G, G);
+  for (let k = 0; k < G * G; k++) {
+    if (!it.cov[k]) continue;
+    const v = Math.min(1, Math.pow(it.val[k], 0.8));
+    img.data[4 * k] = 60 + 190 * v; img.data[4 * k + 1] = 20 + 130 * v; img.data[4 * k + 2] = 90 + 165 * v; img.data[4 * k + 3] = 235;
+  }
+  x.putImageData(img, 0, 0);
+  return c;
+}
+// The camera's picture (levels 9, 10) for the TV: its field of view +-TV_FOV degrees across.
+const TV_FOV = 18, tvCanvas = document.createElement('canvas');
+tvCanvas.width = 240; tvCanvas.height = 180;
+function tvImage(cam, lv) {
+  const c = tvCanvas, x = c.getContext('2d'), W = c.width, H = c.height, k = W / 2 / Math.tan(TV_FOV * RAD);
+  x.fillStyle = '#0b1424'; x.fillRect(0, 0, W, H);
+  x.strokeStyle = 'rgba(120,160,220,0.25)'; x.lineWidth = 1; x.beginPath(); x.moveTo(W / 2, 0); x.lineTo(W / 2, H); x.moveTo(0, H / 2); x.lineTo(W, H / 2); x.stroke();
+  const obj = lv.src.obj;
+  if (cam) {
+    x.globalCompositeOperation = 'lighter';
+    for (const [px, py, j] of cam.hits) {
+      x.fillStyle = `hsla(${obj[j][2]},100%,60%,0.35)`;
+      x.beginPath(); x.arc(W / 2 + px * k, H / 2 - py * k, 2.2, 0, 7); x.fill();
+    }
+    const at = new Map(cam.pts.map(p => [p.j, p]));
+    x.lineWidth = 2; x.lineJoin = 'round';
+    for (const line of lv.src.lines || []) {   // the object's outline, between the points that came through
+      x.strokeStyle = `hsla(${obj[line[0]][2]},90%,60%,0.45)`; x.beginPath();
+      let on = false;
+      for (const j of line) { const p = at.get(j); if (!p) { on = false; continue; } const q = [W / 2 + p.cx * k, H / 2 - p.cy * k]; on ? x.lineTo(...q) : x.moveTo(...q); on = true; }
+      x.stroke();
+    }
+    for (const p of cam.pts) {
+      const r = Math.max(3.5, p.b * k);
+      const g = x.createRadialGradient(W / 2 + p.cx * k, H / 2 - p.cy * k, 0, W / 2 + p.cx * k, H / 2 - p.cy * k, r * 1.6);
+      g.addColorStop(0, `hsla(${obj[p.j][2]},100%,70%,0.95)`); g.addColorStop(1, `hsla(${obj[p.j][2]},100%,50%,0)`);
+      x.fillStyle = g; x.beginPath(); x.arc(W / 2 + p.cx * k, H / 2 - p.cy * k, r * 1.6, 0, 7); x.fill();
+    }
+    x.globalCompositeOperation = 'source-over';
+  }
+  x.fillStyle = 'rgba(200,220,255,0.8)'; x.font = '12px system-ui';
+  x.fillText(cam && cam.n ? `${cam.M.toFixed(1)}×` : 'no picture', 6, H - 7);
+  return c;
+}
+// The view at the bottom right: the wafer up close (F, interference) or the TV.
+function drawInset(R) {
+  const el = $('inset'), lv = GAME.on && GAME.lv;
+  if (!lv || !lv.inset) { el.style.display = 'none'; return; }
+  el.style.display = 'block';
+  const cs = el.clientWidth || 200, dpr = Math.min(2, devicePixelRatio || 1), W = Math.round(cs * dpr);
+  if (el.width !== W) { el.width = W; el.height = lv.inset === 'tv' ? Math.round(W * 0.75) + Math.round(22 * dpr) : W + Math.round(22 * dpr); }
+  const x = el.getContext('2d'), H = el.height, top = Math.round(22 * dpr);
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.fillStyle = '#0a0612'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#e2c8ff'; x.font = `${Math.round(12 * dpr)}px system-ui`;
+  x.fillText(lv.inset === 'tv' ? 'TV: what the camera (#1) sees' : 'The wafer (#1) up close', 6 * dpr, 15 * dpr);
+  if (lv.inset === 'tv') { x.drawImage(tvImage(R && R.cam, lv), 0, top, W, H - top); return; }
+  const Rw = 20, k = W / 2 / Rw / 1.05, cx = W / 2, cy = top + W / 2, P = (a, b) => [cx + a * k, cy - b * k];
+  x.save(); x.beginPath(); x.arc(cx, cy, Rw * k, 0, 7); x.fillStyle = '#1c1428'; x.fill(); x.clip();
+  if (lv.inset === 'inter') {
+    const it = R && R.inter && [...R.inter.values()][0];
+    if (it) { x.imageSmoothingEnabled = true; x.drawImage(interImage(it), cx - it.Rw * k, cy - it.Rw * k, 2 * it.Rw * k, 2 * it.Rw * k); }
+  } else if (lv.inset === 'F') {
+    const f = R && R.fimg, sc = lv.fscale || 0.5;
+    x.strokeStyle = 'rgba(120,255,170,0.9)'; x.lineWidth = 2 * dpr; x.beginPath();
+    F_POLY.forEach(([a, b], i) => { const q = P(a * sc, b * sc); i ? x.lineTo(...q) : x.moveTo(...q); }); x.closePath(); x.stroke();
+    if (f) {
+      x.globalCompositeOperation = 'lighter';
+      x.fillStyle = 'rgba(255,190,80,0.35)';
+      for (const [a, b] of f.hits) { x.beginPath(); x.arc(...P(a, b), 1.6 * dpr, 0, 7); x.fill(); }
+      x.fillStyle = 'rgba(255,230,150,0.95)';
+      for (const p of f.pts) { x.beginPath(); x.arc(...P(p.cx, p.cy), Math.max(2 * dpr, p.b * k), 0, 7); x.fill(); }
+      x.globalCompositeOperation = 'source-over';
+    }
+  }
+  x.restore();
+  x.strokeStyle = 'rgba(200,170,255,0.6)'; x.lineWidth = dpr; x.beginPath(); x.arc(cx, cy, Rw * k, 0, 7); x.stroke();
+  const it = lv.inset === 'inter' && R && R.inter && [...R.inter.values()][0];
+  if (it) { x.fillStyle = '#cbb8e0'; x.fillText(`λ ${it.lam} µm (simulated)`, 6 * dpr, H - 6 * dpr); }
+}
 function drawOverlay(DW, DH, now) {
+  drawInset(lastR);
   if (ov.width !== DW || ov.height !== DH) { ov.width = DW; ov.height = DH; }
   octx.clearRect(0, 0, DW, DH);
   const proj = projector(DW, DH), lw = Math.max(1.5, DW / 640);
@@ -1277,15 +2029,49 @@ function drawOverlay(DW, DH, now) {
     if (!tr.confirmed) continue;
     const hidden = !tr.seenNow, sel = id === selected;
     const cf = cubeCfg(id);
-    if (DISC_ROLES.has(cf.role)) {   // the mirror's focal length, always: the game is choosing the order
+    if (DISC_ROLES.has(cf.role) || cf.role === 'wall') {   // the mirror's focal length, always: the game is choosing the order
       const lb = proj(add(tr.c, mul(U, -HALF)));
-      let text = cf.role === 'mirror' ? fLabel(focal(id, cf)) : cf.role === 'reticle' ? 'reticle' : 'wafer';
-      const ws = cf.role === 'wafer' && waferStats.get(id);
+      let text = cubeLabel(id, cf);
+      const ws = cf.role === 'wafer' && !(GAME.on && GAME.lv.v3) && waferStats.get(id);   // (rays split up or come from many points: no count)
       if (ws && ws.n) text += ` ${ws.n}/${ws.total} rays` + (ws.n > 1 ? `, ${ws.w.toFixed(1)} mm` : '');
-      if (ws && ws.score !== null && ws.score !== undefined) text += ` · ${ws.score}% in target (best ${bestScore.get(id) || 0}%)`;
-      if (lb) { octx.fillStyle = cf.role === 'mirror' ? 'rgba(235,210,255,0.85)' : 'rgba(255,225,140,0.9)'; octx.fillText(text, lb[0] - 18, lb[1] + Math.round(DW / 45)); }
+      if (ws && ws.score !== null && ws.score !== undefined && !GAME.on) text += ` · ${ws.score}% in target (best ${bestScore.get(id) || 0}%)`;
+      if (lb) { octx.fillStyle = cf.role === 'mirror' || cf.role === 'lens' ? 'rgba(235,210,255,0.85)' : 'rgba(255,225,140,0.9)'; octx.fillText(text, lb[0] - 18, lb[1] + Math.round(DW / 45)); }
     }
-    if (DISC_ROLES.has(cf.role) && ((cf.size || 40) !== 40 || (cf.tilt && cf.role !== 'wafer'))) {   // a virtual size or tilt: the surface the light meets, dashed, at beam height
+    {   // what a level puts on a cube: the F on the reticle and its outline on the wafer, the interference pattern, the TV, a wall
+      const T = rotAbout(tr.X, U, discRot(cf)), N = cross(U, T), base = add(tr.c, mul(U, HALF + S.beamH / 1000));
+      const face = (sv, hv, out = 0.0015) => proj(add(add(add(base, mul(T, sv)), mul(U, hv)), mul(N, out)));   // s along T, h up (m)
+      const lv = GAME.on && GAME.lv;
+      const poly = (pts, sc, fill, stroke) => {
+        octx.beginPath(); let ok = true;
+        pts.forEach(([a, b], i) => { const q = face(-a * sc / 1000, b * sc / 1000); if (!q) { ok = false; return; } i ? octx.lineTo(...q) : octx.moveTo(...q); });
+        if (!ok) return; octx.closePath();
+        if (fill) { octx.fillStyle = fill; octx.fill(); }
+        if (stroke) { octx.strokeStyle = stroke; octx.lineWidth = lw * 1.5; octx.stroke(); octx.lineWidth = lw; }
+      };
+      if (lv && cf.role === 'reticle' && cf.fmask) poly(F_POLY, 1, 'rgba(255,215,120,0.35)', 'rgba(255,215,120,0.8)');
+      if (lv && lv.fscale && cf.role === 'wafer' && dot(N, base) < 0) poly(F_POLY, lv.fscale, null, 'rgba(120,255,170,0.85)');
+      const it = lv && lv.inter && cf.role === 'wafer' && lastR && lastR.inter && lastR.inter.get(id);
+      if (it && it.nb && dot(N, base) < 0) {
+        const r = it.Rw / 1000, ring = [];
+        for (let j = 0; j < 32; j++) ring.push(face(r * Math.cos(j * Math.PI / 16), r * Math.sin(j * Math.PI / 16)));
+        imageOnto(interImage(it), face(r, r), face(-r, r), face(r, -r), ring);
+      }
+      if (lv && cf.role === 'screen') {   // the TV: its picture on the side facing the camera, the right way round
+        const sg = dot(N, base) < 0 ? 1 : -1, F2 = (sv, hv) => face(sg * sv, hv, 0.0015 * sg);
+        const w = 0.019, h = w * 0.75;
+        octx.fillStyle = '#000'; octx.beginPath(); [F2(w + 0.002, h + 0.002), F2(-w - 0.002, h + 0.002), F2(-w - 0.002, -h - 0.002), F2(w + 0.002, -h - 0.002)].forEach((q, i) => q && (i ? octx.lineTo(...q) : octx.moveTo(...q))); octx.fill();
+        imageOnto(tvImage(lastR && lastR.cam, lv), F2(w, h), F2(-w, h), F2(w, -h));
+      }
+      if (cf.role === 'wall') {
+        const Tw = rotAbout(tr.X, U, cf.turn * Math.PI / 2 + Math.PI / 2), hw = (cf.len || 150) / 2000, b0 = add(tr.c, mul(U, -HALF));
+        const q = [[-1, 0], [1, 0], [1, 0.075], [-1, 0.075]].map(([a, z]) => proj(add(add(b0, mul(Tw, a * hw)), mul(U, z))));
+        if (q.every(Boolean)) {
+          octx.fillStyle = 'rgba(255,70,70,0.22)'; octx.strokeStyle = 'rgba(255,110,110,0.8)';
+          octx.beginPath(); q.forEach((p, i) => i ? octx.lineTo(...p) : octx.moveTo(...p)); octx.closePath(); octx.fill(); octx.stroke();
+        }
+      }
+    }
+    if ((cf.role === 'mirror' || cf.role === 'reticle' || cf.role === 'wafer') && ((cf.size || 40) !== 40 || ((cf.tilt || cf.fineH) && cf.role !== 'wafer'))) {   // a virtual size or tilt: the surface the light meets, dashed, at beam height
       const {R, hw} = discGeom(id, cf), T = rotAbout(tr.X, U, discRot(cf)), N = cross(U, T);
       const base = add(tr.c, mul(U, HALF + S.beamH / 1000)), sg = Math.sign(R);
       octx.strokeStyle = cf.role === 'mirror' ? 'rgba(225,190,255,0.75)' : 'rgba(255,225,140,0.75)';
@@ -1368,38 +2154,46 @@ ov.addEventListener('click', e => {
 // role and turn (euvMirrors.cubes); Defaults drops them again.
 const ctlVal = (c, id, cfg) => c.get ? c.get(id, cfg) : cfg[c.k] !== undefined ? cfg[c.k] : typeof c.def === 'function' ? c.def() : c.def;
 const CTL = [
-  {k: 'f', roles: ['mirror'], name: 'Focal length', min: -40, max: 40, step: 0.5,
+  {k: 'f', roles: ['mirror'], mode: 'free', name: 'Focal length', min: -40, max: 40, step: 0.5,
     title: 'The slider sets 1/f (dioptres): the middle is a flat mirror (f infinite), right concave (focusing, f > 0), left convex (spreading, f < 0)',
     get: (id, cfg) => { const f = focal(id, cfg); return f ? Math.round(2000 / f) / 2 : 0; }, put: v => ({f: v ? 1000 / v : 0}),
     text: v => v ? `${fLabel(1000 / v)} mm · ${v > 0 ? 'concave' : 'convex'}` : 'flat (f ∞)'},
-  {k: 'tilt', roles: ['mirror', 'reticle'], name: 'Tilt trim', min: -15, max: 15, step: 0.5, def: 0,
+  {k: 'tilt', roles: ['mirror', 'reticle', 'lens'], name: 'Tilt trim', min: -15, max: 15, step: 0.5, def: 0,
     title: 'Turns the mirror for the light by a few degrees, without moving the cube; the turned surface is drawn dashed', text: v => `${v > 0 ? '+' : ''}${v}°`},
-  {k: 'refl', roles: ['mirror', 'reticle'], name: 'Reflectivity', min: 10, max: 100, step: 5, def: () => S.refl,
+  {k: 'refl', roles: ['mirror', 'reticle'], mode: 'free', name: 'Reflectivity', min: 10, max: 100, step: 5, def: () => S.refl,
     title: 'The share of light reflected at each bounce (real EUV mirrors: about 70%); otherwise the Mirror reflectivity setting', text: v => `${v}%`},
-  {k: 'size', roles: ['mirror', 'reticle', 'wafer'], name: 'Virtual size', min: 20, max: 200, step: 5, def: 40,
+  {k: 'size', roles: ['mirror', 'reticle', 'wafer'], mode: 'free', name: 'Virtual size', min: 20, max: 200, step: 5, def: 40,
     title: 'How wide the disc acts for the light. Larger than the real 40 mm makes aligning several mirrors easier; the virtual surface is drawn dashed',
     text: v => `${v} mm` + (v === 40 ? ' (real)' : ' (virtual)')},
   {k: 'on', type: 'check', roles: ['laser'], name: 'Laser on', def: true, title: 'Switch this source off (its housing still blocks light)'},
-  {k: 'hue', roles: ['laser'], name: 'Colour', min: 0, max: 360, step: 5, def: HUE0,
+  {k: 'beam', type: 'select', roles: ['laser'], mode: 'free', name: 'Beam', def: () => S.beam, opts: [['diverging', 'diverging fan'], ['straight', 'straight beam']],
+    title: 'A diverging fan of rays (EUV source) or one straight laser beam (otherwise the Source setting)'},
+  {k: 'hue', roles: ['laser'], mode: 'free', name: 'Colour', min: 0, max: 360, step: 5, def: HUE0,
     title: 'The colour of this source\'s beam (the wafer\'s imprint stays rainbow)', text: v => v === HUE0 ? 'purple (EUV)' : `hue ${v}°`, paint: v => `hsl(${v},100%,72%)`},
-  {k: 'rays', roles: ['laser'], name: 'Rays', min: 1, max: 41, step: 2, def: () => S.rays,
+  {k: 'rays', roles: ['laser'], mode: 'free', name: 'Rays', min: 1, max: 41, step: 2, def: () => S.rays,
     title: 'Rays in this source\'s fan: few to see the paths, many for a fine imprint (otherwise the Rays setting)', text: v => `${v}`},
-  {k: 'div', roles: ['laser'], name: 'Beam angle', min: 0, max: 30, step: 0.5, def: () => S.div,
+  {k: 'div', roles: ['laser'], mode: 'free', name: 'Beam angle', min: 0, max: 30, step: 0.5, def: () => S.div,
     title: 'Half angle of the fan of rays (the Divergence setting, for this source only)', text: v => `± ${v}°`},
   {k: 'aim', roles: ['laser'], name: 'Aim', min: -45, max: 45, step: 0.5, def: 0,
     title: 'Turns the beam away from the housing\'s straight-ahead direction', text: v => `${v > 0 ? '+' : ''}${v}°`},
-  {k: 'period', roles: ['reticle'], name: 'Exposure', min: 0.5, max: 10, step: 0.5, def: MASK_PERIOD / 1000,
+  {k: 'period', roles: ['reticle'], mode: 'free', name: 'Exposure', min: 0.5, max: 10, step: 0.5, def: MASK_PERIOD / 1000,
     title: 'How long each mask pattern stays (Reticle pattern on); then the next pattern goes to the next row', text: v => `${v} s per row`},
-  {k: 'rows', roles: ['reticle'], name: 'Rows', min: 1, max: 12, step: 1, def: MASK_ROWS,
+  {k: 'rows', roles: ['reticle'], mode: 'free', name: 'Rows', min: 1, max: 12, step: 1, def: MASK_ROWS,
     title: 'Rows printed on the wafer, 2.5 mm apart, before starting at the top again', text: v => `${v}`},
-  {k: 'open', roles: ['reticle'], name: 'Mask open', min: 10, max: 90, step: 5, def: 50,
+  {k: 'open', roles: ['reticle'], mode: 'free', name: 'Mask open', min: 10, max: 90, step: 5, def: 50,
     title: 'The share of rays the mask lets through in each pattern', text: v => `${v}% of rays`},
-  {k: 'target', roles: ['wafer'], name: 'Target', min: 0, max: 30, step: 0.5, def: TARGET0,
+  {k: 'target', roles: ['wafer'], mode: 'free', name: 'Target', min: 0, max: 30, step: 0.5, def: TARGET0,
     title: 'A band this wide in the middle of the wafer (green marks): the score is the share of the light let through by the mask that lands inside it. 0: no target',
     text: v => v ? `${v} mm` : 'off'},
   {k: 'fade', roles: ['wafer'], name: 'Imprint fade', min: 1, max: 60, step: 1, def: IMPRINT_FADE,
     title: 'How long a fully exposed spot takes to fade away', text: v => `${v} s`},
-  {k: 'lock', type: 'check', roles: ['laser', 'mirror', 'reticle', 'wafer', 'none'], name: 'Lock in place', def: false,
+  {k: 'fineH', roles: ['mirror', 'reticle', 'lens'], mode: 'game', when: lv => lv.fine, name: 'Fine tilt ↔', min: -1, max: 1, step: 0.01, def: 0,
+    title: 'Turns the mirror a little for the light, sideways (to align an interferometer)', text: v => `${v > 0 ? '+' : ''}${v.toFixed(2)}°`},
+  {k: 'fineV', roles: ['mirror', 'reticle', 'lens'], mode: 'game', when: lv => lv.fine && lv.v3, name: 'Fine tilt ↕', min: -1, max: 1, step: 0.01, def: 0,
+    title: 'Tilts the mirror a little up or down for the light', text: v => `${v > 0 ? '+' : ''}${v.toFixed(2)}°`},
+  {k: 'lam', roles: ['wafer'], mode: 'game', when: lv => lv.inter, name: 'Wavelength (simulated)', min: 2, max: 60, step: 1, def: 10,
+    title: 'The light\'s wavelength in the simulation: real light (0.5 µm) would make the fringes far too fine to follow with tags measured to a millimetre', text: v => `${v} µm`},
+  {k: 'lock', type: 'check', roles: ['laser', 'mirror', 'reticle', 'wafer', 'lens', 'camera', 'screen', 'wall', 'none'], name: 'Lock in place', def: false,
     title: 'Keep this cube where it was last seen while it is hidden (by a hand, another cube...), however long; it still moves when seen'},
 ];
 const showVal = (c, v) => { c.out.textContent = c.text(v); if (c.paint) c.out.style.color = c.paint(v); };
@@ -1409,6 +2203,10 @@ for (const c of CTL) {
   if (c.type === 'check') {
     l.className = 'chk'; l.innerHTML = `<input type="checkbox"> ${c.name}`; c.in = l.querySelector('input');
     c.in.addEventListener('change', () => setCfg({[c.k]: c.in.checked}, true));
+  } else if (c.type === 'select') {
+    l.innerHTML = `<span>${c.name}</span><select>${c.opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
+    c.in = l.querySelector('select');
+    c.in.addEventListener('change', () => setCfg({[c.k]: c.in.value}, true));
   } else {
     l.innerHTML = `<span>${c.name}</span><b></b><input type="range" min="${c.min}" max="${c.max}" step="${c.step}"${c.k === 'f' ? ' list="ccTicks"' : ''}>`;
     c.in = l.querySelector('input'); c.out = l.querySelector('b');
@@ -1418,32 +2216,53 @@ for (const c of CTL) {
   $('ccCtl').appendChild(l);
 }
 function showCfg() {
-  const cfg = cubeCfg(selected);
+  const cfg = cubeCfg(selected), g = GAME.on && GAME.lv;
   for (const c of CTL) {
-    c.el.style.display = c.roles.includes(cfg.role) ? '' : 'none';
+    const show = c.roles.includes(cfg.role) && (g ? c.mode !== 'free' && (!c.when || c.when(g)) : c.mode !== 'game');
+    c.el.style.display = show ? '' : 'none';
     const v = ctlVal(c, selected, cfg);
     if (c.type === 'check') { c.in.checked = !!v; continue; }
+    if (c.type === 'select') { c.in.value = String(v); continue; }
     c.in.value = String(v); showVal(c, +c.in.value);
   }
   $('ccDef').style.display = cfg.role === 'none' ? 'none' : '';
   $('ccTitle').textContent = `Cube #${selected}`;
+  $('ccWhat').textContent = g ? cubeText(selected, cfg, g) : '';
+  $('ccWhat').style.display = g ? '' : 'none';
+  $('ccRole').style.display = g ? 'none' : '';
   for (const b of $('ccRole').children) b.classList.toggle('on', b.dataset.r === cfg.role);
   $('ccSide').checked = !!cfg.oneSide;
-  $('ccSideL').style.display = cfg.role === 'mirror' || cfg.role === 'reticle' ? '' : 'none';
+  $('ccSideL').style.display = !g && (cfg.role === 'mirror' || cfg.role === 'reticle') ? '' : 'none';
   $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
-  $('ccClear').style.display = cfg.role === 'wafer' ? '' : 'none';
-  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan, with the aim).'
+  $('ccClear').style.display = cfg.role === 'wafer' && !(g && g.inter) ? '' : 'none';
+  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan, with the aim). Turn the tile until it matches the real holder.'
     : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it and keeps its imprint; the label shows how many rays land on it and how wide the spot is.'
-    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' ? 'The reticle is a flat mirror with a mask: with Reticle pattern on, the mask changes every 2 s and blocks a random part of the rays. ' : '') +
-      (cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
+    : cfg.role === 'camera' ? 'The yellow arrow shows where the camera looks out (its lens faces the light it takes in).'
+    : cfg.role === 'screen' ? 'Shows the camera\'s picture.'
+    : cfg.role === 'wall' ? 'The wall stands across the cube (red); turn the tile to turn it.'
+    : cfg.role === 'lens' ? 'A lens lets light through and bends it; the yellow arrow is its axis.'
+    : DISC_ROLES.has(cfg.role) ? (cfg.role === 'reticle' && !g ? 'The reticle is a flat mirror with a mask: with Reticle pattern on, the mask changes every 2 s and blocks a random part of the rays. ' : '') +
+      (cfg.split ? 'Half of the light goes through, half is reflected, on both sides.' : cfg.oneSide ? 'The yellow arrow shows the reflecting side; turn twice to swap sides.' : 'The yellow arrow is the mirror\'s normal.') : '';
   $('cubeCfg').style.display = 'flex';
 }
 function hideCfg() { selected = null; $('cubeCfg').style.display = 'none'; }
-function setCfg(ch, quiet) { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('euvMirrors.cubes', CFG); if (!quiet) showCfg(); }
+function setCfg(ch, quiet) {
+  if (GAME.on) {   // the tile's turn and lock are the cube's own; the rest is this level's adjustment
+    const phys = {}, adj = {};
+    for (const k in ch) (k === 'turn' || k === 'lock' ? phys : adj)[k] = ch[k];
+    if (Object.keys(phys).length) { CFG[selected] = Object.assign({}, physCfg(selected), phys); save('euvMirrors.cubes', CFG); }
+    if (Object.keys(adj).length) {
+      const a = GSTATE.adj[GAME.lv.id] = GSTATE.adj[GAME.lv.id] || {};
+      a[selected] = Object.assign({}, a[selected], adj); save('euvMirrors.game', GSTATE);
+    }
+  } else { CFG[selected] = Object.assign({}, cubeCfg(selected), ch); save('euvMirrors.cubes', CFG); }
+  if (!quiet) showCfg();
+}
 for (const b of $('ccRole').children) b.onclick = () => setCfg({role: b.dataset.r});
 $('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
 $('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
 $('ccDef').onclick = () => {   // this cube's sliders back to their defaults (role, turn and sides stay)
+  if (GAME.on) { const a = GSTATE.adj[GAME.lv.id]; if (a) { delete a[selected]; save('euvMirrors.game', GSTATE); } showCfg(); return; }
   const cfg = cubeCfg(selected);
   CFG[selected] = {role: cfg.role, turn: cfg.turn, oneSide: cfg.oneSide, lock: cfg.lock}; save('euvMirrors.cubes', CFG); showCfg();
 };
@@ -1491,6 +2310,7 @@ function frame(now) {
   const fresh = stamp !== lastStamp || source !== lastSource || glc.width !== DW;
   if (fresh) { detectAndTrack(now, pw, ph, DW / pw); lastStamp = stamp; }
   const beams = traceBeams(now);
+  gameTick(beams.R, now);
   render(now, DW, DH, beams, fresh || source !== lastSource);
   lastSource = source;
   drawOverlay(DW, DH, now);
@@ -1498,7 +2318,7 @@ function frame(now) {
   recordFrame();
   fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
   const list = [...tracks].filter(([, t]) => t.confirmed)
-    .map(([id, t]) => `${({laser: 'L', mirror: 'M', reticle: 'R', wafer: 'W'})[cubeCfg(id).role] || '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
+    .map(([id, t]) => `${({laser: 'L', mirror: 'M', reticle: 'R', wafer: 'W', lens: 'O', camera: 'C', screen: 'T', wall: 'X'})[cubeCfg(id).role] || '-'}${id}${t.seenNow ? '' : '(hidden)'}`);
   $('hud').textContent = `${fps.toFixed(0)} fps | cubes: ${list.join(' ') || 'none'} | beam segments ${beams.segs.length} | ${VERSION}` +
     (uSeen ? '' : ' | looking for upright cubes...');
 }
