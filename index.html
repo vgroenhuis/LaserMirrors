@@ -46,7 +46,8 @@
   .hint{color:#bbb;font-size:12px;max-width:240px}
   #start select{font-size:15px}
   #start .lvpick{color:#cbb8e0;display:flex;gap:8px;align-items:center}
-  #go,#goFile{font-size:16px!important;padding:10px 18px!important}
+  #goGame,#goFile{font-size:16px!important;padding:10px 18px!important}
+  #go{font-size:22px!important;padding:14px 32px!important;box-shadow:0 0 24px #a040ff88}
   /* the game: objective and status at the top left, the level's card in the middle, the close-up view at the bottom right */
   #game{position:fixed;left:8px;top:26px;max-width:min(440px,calc(100vw - 16px));background:#140a20e6;border:1px solid #7a4ac0;border-radius:10px;padding:7px 10px;display:none;color:#e9d4ff}
   #game .gh{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -66,7 +67,7 @@
   #modal ul.cubes{margin:8px 0;padding-left:18px;font-size:13px;color:#d6c4ee;columns:2 240px}
   #modal .tip{font-size:13px;color:#cbb8e0}
   #mBtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-  #mBtns button.main,#goGame{background:#8a4cff;color:#fff;border:1px solid #a070ff;border-radius:6px}
+  #mBtns button.main,#go{background:#8a4cff;color:#fff;border:1px solid #a070ff;border-radius:6px}
   .lvgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px}
   .lvgrid button{text-align:left}
   .lvgrid button.on{outline:2px solid #a070ff}
@@ -152,15 +153,16 @@
   <h1>EUV Mirrors AR</h1>
   <p>Like the mirrors in an EUV lithography machine. Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm): cube #0 is the light source, #1 the wafer, #2 the reticle, #3&ndash;#7 mirrors. Move them around to guide the light.</p>
   <p>The game has 15 levels: from a single bounce to the deep-EUV mirror train, interferometers, a telescope and a microscope. What each cube does depends on the level.</p>
-  <div class="btns"><button id="goGame">&#9654; Start game</button></div>
+  <div class="btns"><button id="go">&#9654; Start free play</button></div>
+  <div class="btns"><button id="goGame">&#127919; Start game</button></div>
   <div class="lvpick">from level <select id="startLv"></select></div>
-  <div class="btns"><button id="go">Start free play</button><button id="goFile">Open video/photo</button></div>
+  <div class="btns"><button id="goFile">Open video/photo</button></div>
   <div id="ver" class="hint"></div>
   <div id="err" style="color:#f88;max-width:80%"></div>
 </div>
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=23"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>

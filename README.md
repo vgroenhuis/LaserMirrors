@@ -74,7 +74,7 @@ Modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging so
 
 ## Version
 
-The version (e.g. `EUV v23 (2026-12-15)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v24 (2026-12-15)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 
