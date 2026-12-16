@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v30 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v31 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -927,7 +927,7 @@ function makeRays(L, lv) {
   }
   for (const r of rays) r.from = o;
   out.n = rays.length;
-  if (!out.wide && !out.w) out.alpha = sp.obj ? Math.min(1, 5 / rays.length) : Math.min(1, 2.2 / Math.sqrt(rays.length));   // thin rays: together about as bright as one beam (bundles from many points overlap: dimmer)
+  if (!out.wide && !out.w) out.alpha = sp.obj ? Math.min(1, 5 / rays.length) : Math.min(1, 1.7 / Math.sqrt(rays.length));   // thin rays: together about as bright as one beam (bundles from many points overlap: dimmer)
   return out;
 }
 
@@ -1115,7 +1115,7 @@ function traceBeams(now) {
       const hue = path.meta.hue !== undefined ? path.meta.hue - HUE0 : L.hue;
       for (const g of path.segs) {
         const l = len(sub(g.B, g.A));
-        segs.push({A: W3(g.A), B: W3(g.B), u0: u, u1: u + l, fade: !!g.fade, w: src.w || (src.wide ? 0.7 : S.rayD / S.beamD), a: src.alpha * g.I, pa: g.pa, pb: g.pb, h: hue});
+        segs.push({A: W3(g.A), B: W3(g.B), u0: u, u1: u + l, fade: !!g.fade, w: src.w || (src.wide ? 0.4 : S.rayD / S.beamD), a: src.alpha * g.I, pa: g.pa, pb: g.pb, h: hue});
         u += l;
       }
     }
@@ -1170,7 +1170,7 @@ function traceBeams(now) {
       if (!b || b.length !== n) mask.blocked.set(L.id, maskPattern(n, open));
       sent += n;
     } else sent += src.rays.length;
-    flares.push({P: W3(src.o), s: 0.9, a: 1.2, top: true, h: L.hue});
+    flares.push({P: W3(src.o), s: 0.7, a: 0.8, top: true, h: L.hue});
     const p0 = paths.length, hits = trace(L, src.rays), mine = paths.slice(p0);
     // The reticle's tilt: after it, a ray climbs (or sinks) evenly along its path, reaching its row's
     // height at the wafer; a ray that misses the wafer climbs as steeply as those that hit it.
@@ -1191,7 +1191,7 @@ function traceBeams(now) {
     }
     for (const [m, [x, y, z, n, side, sI]] of hits) {
       const P = [x / n, y / n, z / n];
-      if (seenSide(P, m, side) && sI > 0.01) flares.push({P: W3(P), s: m.kind === 'wafer' ? 0.8 : 1.1, a: (m.kind === 'wafer' ? 0.35 : 0.7) * Math.min(1, 2 * sI / src.n + 0.2 * sI / n), h: L.hue});   // faint on the wafer: its imprint shows through
+      if (seenSide(P, m, side) && sI > 0.01) flares.push({P: W3(P), s: m.kind === 'wafer' ? 0.6 : 0.7, a: (m.kind === 'wafer' ? 0.3 : 0.4) * Math.min(1, 2 * sI / src.n + 0.2 * sI / n), h: L.hue});   // faint on the wafer: its imprint shows through
     }
     emit(mine, src, L);
   }
@@ -1834,14 +1834,14 @@ if (gl) {
      void main() {
        vec3 c;
        if (vA.z > 1.5) {            // light sheet: flat purple, brighter where the fan is narrow
-         c = vec3(0.75, 0.35, 1.0)*0.35 + vec3(0.25, 0.2, 0.25)*min(vA.w, 1.0);
+         c = (vec3(0.75, 0.35, 1.0)*0.35 + vec3(0.25, 0.2, 0.25)*min(vA.w, 1.0))*0.7;
          o = vec4(hue(c)*vA.w*uGain, 1.0); return;
        } else if (vA.z < 0.5) {            // beam: x across (-1..1), y along (m), w intensity
          float r = abs(vA.x);
          float core = exp(-pow(r/0.2, 2.0));
          float strands = 0.8 + 0.2*sin(vA.x*48.0 + 2.0*sin(vA.y*25.0 - uTime*2.0));
          float flow = 0.88 + 0.12*sin(vA.y*70.0 - uTime*10.0);
-         float halo = 0.5*exp(-pow(r/0.45, 2.0)) + 0.16*(1.0 - r)*(1.0 - r);
+         float halo = 0.38*exp(-pow(r/0.4, 2.0)) + 0.07*(1.0 - r)*(1.0 - r);   // a soft haze, not so wide that crossing beams wash out
          c = vec3(0.9, 0.75, 1.0)*core*0.8*strands + vec3(0.6, 0.2, 1.0)*halo*flow;   // the white core kept soft: the rays' landing spots stay visible
        } else {                      // flare: x, y in -1..1
          float r = length(vA.xy);
