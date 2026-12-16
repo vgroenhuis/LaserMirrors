@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v27 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v28 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -242,13 +242,22 @@ function setPanel(open) {
 setPanel(load('laserMirrors.panel', {open: innerWidth >= 900}).open);
 $('panelBtn').onclick = () => setPanel($('bar').classList.contains('collapsed'));
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
-if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) { $('fs').disabled = true; $('fsLabel').classList.add('off'); }
-const syncFs = () => { $('fs').checked = !!fsElement(); };
-$('fs').onchange = () => {
+// The fullscreen button: corners pointing out (enter) or in (leave). Hidden where the browser has no
+// fullscreen for a page (Safari on iPhone).
+const FS_ICON = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-2px"><path d="${d}"/></svg>`;
+const FS_IN = FS_ICON('M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4'), FS_OUT = FS_ICON('M5 1v4H1M15 5h-4V1M11 15v-4h4M1 11h4v4');
+if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) $('fsBtn').style.display = 'none';
+const syncFs = () => {
+  const on = !!fsElement();
+  $('fsBtn').innerHTML = (on ? FS_OUT : FS_IN) + `<span class="t"> ${on ? 'Exit fullscreen' : 'Fullscreen'}</span>`;
+  $('fsBtn').title = on ? 'Leave fullscreen' : 'Fullscreen';
+};
+syncFs();
+$('fsBtn').onclick = () => {
   const r = document.documentElement;
   try {
-    if ($('fs').checked) (r.requestFullscreen ? r.requestFullscreen() : r.webkitRequestFullscreen())?.catch?.(syncFs);
-    else if (fsElement()) (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())?.catch?.(syncFs);
+    if (!fsElement()) (r.requestFullscreen ? r.requestFullscreen() : r.webkitRequestFullscreen())?.catch?.(syncFs);
+    else (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())?.catch?.(syncFs);
   } catch (e) {}
   setTimeout(syncFs, 1000);
 };
