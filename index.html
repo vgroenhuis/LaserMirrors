@@ -14,7 +14,8 @@
   #bar{position:fixed;left:0;right:0;bottom:0;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:#000b;max-height:70vh;overflow:auto}
   #bar .row,#panel{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
   #panel{margin-top:8px}
-  #bar.collapsed #panel{display:none}
+  #bar.collapsed #panel,#bar.collapsed .extra:not(.on){display:none}
+  #bar{z-index:3}
   #bar.collapsed{right:auto;left:calc(8px + env(safe-area-inset-left));bottom:calc(8px + env(safe-area-inset-bottom));padding:6px 10px;border-radius:10px}
   label{display:flex;gap:6px;align-items:center}
   label.off{opacity:.5}
@@ -72,8 +73,24 @@
   .lvgrid button{text-align:left}
   .lvgrid button.on{outline:2px solid #a070ff}
   .lvgrid .ok{color:#2c9c50;font-weight:bold}
-  #inset{position:fixed;right:10px;bottom:62px;width:min(220px,38vw);display:none;border:1px solid #7a4ac0;border-radius:8px;pointer-events:none}
+  #inset{position:fixed;right:calc(8px + env(safe-area-inset-right));bottom:calc(8px + env(safe-area-inset-bottom));width:min(220px,34vw,calc(46vh - 24px));display:none;border:1px solid #7a4ac0;border-radius:8px;pointer-events:none}
   #ccWhat{color:#cbb8e0;font-size:13px}
+  /* small screens (a phone, above all held sideways): compact boxes, icon-only buttons, the goal behind "?" */
+  @media (max-width:700px),(max-height:560px){
+    #bar.collapsed .t{display:none}
+    #bar.collapsed{padding:4px 6px}
+    #bar.collapsed .row{gap:6px}
+    #bar.collapsed button{padding:4px 9px}
+  }
+  @media (max-height:560px){
+    #hud{font-size:10px;padding:2px 8px}
+    #game{top:18px;padding:4px 8px;max-width:min(380px,52vw)}
+    #gTitle{font-size:13px}
+    #gGoal{display:none}
+    #gStatus{font-size:12px;margin-top:2px}
+    #game button{padding:1px 6px}
+    #cubeCfg{top:18px;max-height:calc(100vh - 30px);padding:8px 10px;gap:5px}
+  }
 </style>
 </head>
 <body>
@@ -107,14 +124,14 @@
 
 <div id="bar">
  <div class="row">
-  <button id="panelBtn">Settings &#9662;</button>
-  <label id="fsLabel"><input id="fs" type="checkbox"> fullscreen</label>
-  <button id="shot" title="Download a picture of the current scene">&#128247; Save picture</button>
-  <button id="rec" title="Record a clip of up to 5 seconds (video, beam and overlay) and download it">&#9210; Record clip</button>
-  <button id="homeBtn" title="Back to the start screen (free play, game, video)">&#8962; Main screen</button>
-  <button id="levelsBtn" title="The game's levels (or free play)">&#127919; Levels</button>
-  <button id="reset" title="Forget all cubes and the table orientation">Reset</button>
-  <button id="calib" title="Find the camera's field of view from cubes showing two side faces">Calibrate FOV</button>
+  <button id="panelBtn">&#9881;<span class="t"> Settings</span> &#9662;</button>
+  <label id="fsLabel" class="extra"><input id="fs" type="checkbox"> fullscreen</label>
+  <button id="shot" title="Download a picture of the current scene">&#128247;<span class="t"> Save picture</span></button>
+  <button id="rec" class="extra" title="Record a clip of up to 5 seconds (video, beam and overlay) and download it">&#9210; Record clip</button>
+  <button id="homeBtn" title="Back to the start screen (free play, game, video)">&#8962;<span class="t"> Main screen</span></button>
+  <button id="levelsBtn" title="The game's levels (or free play)">&#127919;<span class="t"> Levels</span></button>
+  <button id="reset" class="extra" title="Forget all cubes and the table orientation">Reset</button>
+  <button id="calib" class="extra" title="Find the camera's field of view from cubes showing two side faces">Calibrate FOV</button>
   <span id="calibMsg" class="hint" style="max-width:none"></span>
  </div>
  <div id="panel">
@@ -164,6 +181,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=26"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>

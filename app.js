@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v26 (2026-12-15)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v27 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -236,7 +236,7 @@ if (qs) {
 // ---------- settings panel, fullscreen ----------
 function setPanel(open) {
   $('bar').classList.toggle('collapsed', !open);
-  $('panelBtn').innerHTML = open ? 'Settings &#9662;' : 'Settings &#9652;';
+  $('panelBtn').innerHTML = '&#9881;<span class="t"> Settings</span> ' + (open ? '&#9662;' : '&#9652;');
   save('laserMirrors.panel', {open});
 }
 setPanel(load('laserMirrors.panel', {open: innerWidth >= 900}).open);
