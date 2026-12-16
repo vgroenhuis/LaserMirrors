@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v29 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v30 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -2044,12 +2044,12 @@ function drawInset(R) {
   if (el.width !== W) { el.width = W; el.height = lv.inset === 'tv' ? Math.round(W * 0.75) + Math.round(22 * dpr) : W + Math.round(22 * dpr); }
   const x = el.getContext('2d'), H = el.height, top = Math.round(22 * dpr);
   x.setTransform(1, 0, 0, 1, 0, 0);
-  x.fillStyle = '#0a0612'; x.fillRect(0, 0, W, H);
+  x.clearRect(0, 0, W, H); x.fillStyle = 'rgba(10,6,18,0.6)'; x.fillRect(0, 0, W, H);   // see-through, like the level box
   x.fillStyle = '#e2c8ff'; x.font = `${Math.round(12 * dpr)}px system-ui`;
   x.fillText(lv.inset === 'tv' ? 'TV: what the camera (#1) sees' : 'The wafer (#1) up close', 6 * dpr, 15 * dpr);
   if (lv.inset === 'tv') { x.drawImage(tvImage(R && R.cam, lv), 0, top, W, H - top); return; }
   const Rw = 20, k = W / 2 / Rw / 1.05, cx = W / 2, cy = top + W / 2, P = (a, b) => [cx + a * k, cy - b * k];
-  x.save(); x.beginPath(); x.arc(cx, cy, Rw * k, 0, 7); x.fillStyle = '#1c1428'; x.fill(); x.clip();
+  x.save(); x.beginPath(); x.arc(cx, cy, Rw * k, 0, 7); x.fillStyle = 'rgba(28,20,40,0.7)'; x.fill(); x.clip();
   if (lv.inset === 'inter') {
     const it = R && R.inter && [...R.inter.values()][0];
     if (it) { x.imageSmoothingEnabled = true; x.drawImage(interImage(it), cx - it.Rw * k, cy - it.Rw * k, 2 * it.Rw * k, 2 * it.Rw * k); }
