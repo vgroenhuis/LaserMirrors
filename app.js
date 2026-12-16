@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v28 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v29 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -244,8 +244,10 @@ $('panelBtn').onclick = () => setPanel($('bar').classList.contains('collapsed'))
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 // The fullscreen button: corners pointing out (enter) or in (leave). Hidden where the browser has no
 // fullscreen for a page (Safari on iPhone).
-const FS_ICON = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-2px"><path d="${d}"/></svg>`;
-const FS_IN = FS_ICON('M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4'), FS_OUT = FS_ICON('M5 1v4H1M15 5h-4V1M11 15v-4h4M1 11h4v4');
+const FS_ICON = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="${d}"/></svg>`;
+// four arrows out from the middle (enter), or in to it (leave)
+const FS_IN = FS_ICON('M6.5 6.5L1.5 1.5M1.5 5.5V1.5H5.5M9.5 6.5L14.5 1.5M10.5 1.5H14.5V5.5M6.5 9.5L1.5 14.5M1.5 10.5V14.5H5.5M9.5 9.5L14.5 14.5M10.5 14.5H14.5V10.5'),
+  FS_OUT = FS_ICON('M1.5 1.5L6.5 6.5M2.5 6.5H6.5V2.5M14.5 1.5L9.5 6.5M9.5 2.5V6.5H13.5M1.5 14.5L6.5 9.5M2.5 9.5H6.5V13.5M14.5 14.5L9.5 9.5M9.5 13.5V9.5H13.5');
 if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) $('fsBtn').style.display = 'none';
 const syncFs = () => {
   const on = !!fsElement();
