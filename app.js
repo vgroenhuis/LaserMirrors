@@ -16,16 +16,18 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v31 (2026-12-16)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v32 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
-const DEFAULTS = {fov: 65, beamD: 9, rayD: 1.5, beam: 'diverging', div: 3, rays: 15, refl: 70, sheet: 0.35, gain: 1, darken: 20, mask: true, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
+const DEFAULTS = {fov: 65, lensK: 0, beamD: 9, rayD: 1.5, refl: 70, sheet: 0.35, gain: 1, darken: 20, mask: true, beamH: 24.6, hold: 30, snap: 8, snapA: 3, maxLen: 1.5,
   margin: 30, confirm: 2, turned: true, edgeYaw: true, flat: true, autoFov: false, camdev: '', tags: false, rejected: false, camres: '1280x720', procw: '960'};
 const load = (k, d) => { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch (e) { return Object.assign({}, d); } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const S = load('euvMirrors.settings', DEFAULTS);
 if (!S.autoFovOff) { S.autoFov = false; S.autoFovOff = true; save('euvMirrors.settings', S); }   // auto FOV is off by default now, also where it was saved on
+if (S.lensV !== 2) { S.fov = DEFAULTS.fov; S.lensK = 0; S.lensV = 2; save('euvMirrors.settings', S); }   // calibrations before v32 could be far off, and were across the picture's width: start afresh
+const SRC0 = {div: 3, rays: 15};   // a source's default: a fan of 15 rays, +-3 degrees
 // The standard set of cubes: #0 the source, #1 the wafer (where the light should end), #2 the
 // reticle (the mask: a flat mirror, reflecting on its front only), #3-#6 curved mirrors (focal
 // lengths in F_DEFAULT below); any other id is a mirror too.
@@ -47,11 +49,29 @@ if (CFG._v !== 2) {   // the standard set changed (cubes #0-#6): their roles and
   for (const k of Object.keys(CFG)) if (+k <= 6 && CFG[k]) { CFG[k] = Object.assign({}, CFG[k], {role: defRole(+k)}); delete CFG[k].f; if (+k === 2) CFG[k].oneSide = true; }
   CFG._v = 2; save('euvMirrors.cubes', CFG);
 }
+if (!S.srcMoved) {   // the source's settings moved from Settings to its own panel (v32)
+  const o = {beam: S.beam, div: S.div, rays: S.rays};
+  for (const k of new Set(['0', ...Object.keys(CFG)])) {
+    const c = CFG[k] || (k === '0' ? {role: 'laser', turn: 0, oneSide: false} : null);
+    if (!c || c.role !== 'laser') continue;
+    const n = Object.assign({}, c), v = (a, b) => a !== undefined ? a : b;
+    if ((c.beam || o.beam) === 'straight') { n.rays = 1; n.div = 0; }
+    else for (const q of ['div', 'rays']) if (v(c[q], v(o[q], SRC0[q])) !== SRC0[q]) n[q] = v(c[q], o[q]);
+    delete n.beam; CFG[k] = n;
+  }
+  delete S.beam; delete S.div; delete S.rays; S.srcMoved = true;
+  save('euvMirrors.cubes', CFG); save('euvMirrors.settings', S);
+}
 const physCfg = id => CFG[id] || {role: defRole(id), turn: 0, oneSide: id !== 0};
 // In free play a cube is what its panel says (CFG). In a game level the level says what it is (its role, focal
 // length, size...; see LEVELS); only how its tile is turned and whether it is locked stay the player's, plus the
 // adjustments made in its panel in this level (GSTATE.adj).
+// A source always points along its cube's +X, as its holder does (no turn or aim).
 function cubeCfg(id) {
+  const c = cubeCfg0(id);
+  return c.role === 'laser' && (c.turn || c.aim) ? Object.assign({}, c, {turn: 0, aim: 0}) : c;
+}
+function cubeCfg0(id) {
   const c = physCfg(id);
   if (!GAME.on || !GAME.lv) return c;
   const lv = GAME.lv;
@@ -117,9 +137,12 @@ function useSource(el) {
   if (!api) { pendingSource = el; return; }
   source = el; $('start').style.display = 'none'; resetTracking();
 }
-// The field of view is kept per camera and resolution: a phone's lenses differ a lot (main about
-// 65 degrees, ultra-wide over 100), and the browser may pick either one.
-const FOVS = load('laserMirrors.fovs', {});
+// The lens (field of view across the picture's long side, so it holds however the phone is turned, and
+// distortion lensK) is kept per camera and resolution: a phone's lenses differ a lot (main about 65
+// degrees, ultra-wide over 100), and the browser may pick either one.
+const LENS_CAL = load('laserMirrors.lens', {});   // camera key -> {fov, k}
+const focalPx = (w, h) => (Math.max(w, h) / 2) / Math.tan(S.fov * Math.PI / 360);
+const lensKNow = () => calib ? 0 : S.lensK;   // distortion taken out of the picture (while calibrating it is shown as it is)
 let camKey = null;
 // A message across the top of the picture for a few seconds (the field of view in use, when the camera starts).
 let toastTimer = null;
@@ -127,15 +150,17 @@ function toast(msg, ms) {
   const t = $('toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', ms);
 }
-function setFov(v, persist) {
-  S.fov = Math.round(v * 10) / 10; $('fov').value = S.fov;
-  document.querySelector('[data-for="fov"]').textContent = S.fov; save('euvMirrors.settings', S);
+function keepLens() { if (camKey) { LENS_CAL[camKey] = {fov: S.fov, k: S.lensK}; save('laserMirrors.lens', LENS_CAL); } }
+function setLens(fov, k, persist) {
+  S.fov = Math.round(fov * 10) / 10; S.lensK = Math.round(k * 1000) / 1000;
+  for (const q of ['fov', 'lensK']) { $(q).value = S[q]; document.querySelector(`[data-for="${q}"]`).textContent = S[q]; }
+  save('euvMirrors.settings', S);
   if (persist && camKey) {
-    FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS);
+    keepLens();
     if (stream) listCameras(stream.getVideoTracks()[0].getSettings().deviceId);   // lens names follow the fitted FOV
   }
 }
-$('fov').addEventListener('input', () => { if (camKey) { FOVS[camKey] = S.fov; save('laserMirrors.fovs', FOVS); } });
+$('fov').addEventListener('input', keepLens); $('lensK').addEventListener('input', keepLens);
 // Cameras are offered as a side (back/front) and a lens on that side. Lenses are named from the
 // browser's label where it says what they are (Safari: "Back Ultra Wide Camera"), otherwise from
 // the field of view fitted for them earlier (Android only says "camera2 2, facing back").
@@ -153,10 +178,7 @@ function lensName(d, n) {
   if (/tele/i.test(l)) return 'tele';
   if (/triple|dual/i.test(l)) return 'auto-switching';
   let fov = 0;
-  for (const k in FOVS) if (l && k.startsWith(l + '@')) {   // across the long side (FOV is across the width, maybe portrait)
-    const [w, h] = k.slice(l.length + 1).split('x').map(Number), t = Math.tan(FOVS[k] * Math.PI / 360);
-    fov = Math.max(fov, 360 / Math.PI * Math.atan(h > w ? t * h / w : t));
-  }
+  for (const k in LENS_CAL) if (l && k.startsWith(l + '@')) fov = Math.max(fov, LENS_CAL[k].fov);
   if (fov) return `${fov > 85 ? 'wide' : fov < 45 ? 'tele' : 'standard'} (${Math.round(fov)}°)`;
   if (/^(back|front) camera$/i.test(l.trim())) return 'standard';
   return n === 0 ? 'main' : `lens ${n + 1}`;
@@ -201,11 +223,11 @@ async function startCamera() {
       stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing, width: {ideal: w}, height: {ideal: h}}, audio: false});
     }
     const track = stream.getVideoTracks()[0], st = track.getSettings();
-    camKey = `${track.label || st.deviceId || 'camera'}@${st.width}x${st.height}`;
-    if (FOVS[camKey]) setFov(FOVS[camKey]);
+    camKey = `${track.label || st.deviceId || 'camera'}@${Math.max(st.width, st.height)}x${Math.min(st.width, st.height)}`;
+    if (LENS_CAL[camKey]) setLens(LENS_CAL[camKey].fov, LENS_CAL[camKey].k || 0); else setLens(DEFAULTS.fov, 0);   // another camera's lens says nothing about this one
     const lens = st.width && st.height ? ` at ${st.width}x${st.height}` : '';
-    toast(FOVS[camKey] ? `Camera FOV ${S.fov}° (calibrated earlier for this camera${lens})`
-      : `Camera FOV ${S.fov}° (not yet calibrated for this camera${lens}: ${S.autoFov ? 'auto FOV fits it once a cube shows two side faces' : 'tap Calibrate FOV'})`, 7000);
+    toast(LENS_CAL[camKey] ? `Camera FOV ${S.fov}° (calibrated earlier for this camera${lens})`
+      : `Camera FOV ${S.fov}° (not yet calibrated for this camera${lens}: ${S.autoFov ? 'auto FOV fits it once a cube shows two side faces' : 'tap Calibrate camera in Settings'})`, 7000);
     autoFov.pairs = []; autoFov.newPairs = 0;
     listCameras(st.deviceId);
     video.srcObject = stream; video.src = '';
@@ -291,6 +313,64 @@ function saveShot(DW, DH) {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     shotState('&#10003; Saved', 1200);
   }, 'image/jpeg', 0.92);
+}
+
+// ---------- report: the current frame and everything known about it, sent to Vincent's server ----------
+// The camera frame, the picture as shown, the settings, the cubes found and the traced light, to look into
+// what went wrong later (receiver: ~/apps/laser-reports on the CloSer server). Only on a tap of Report.
+const REPORT_URL = 'https://closer.ram.eemcs.utwente.nl/laser-reports/api/report', REPORT_LABEL = '&#9873;<span class="t"> Report</span>';
+let wantReport = 0, reportRaw = null, lastCalib = null;   // wantReport: 1 take the camera frame, 2 take the picture and send
+const history60 = [];   // the last 60 searched frames: what was detected and which way was up, to see how things went wrong
+function noteFrame(now, dets, pw, ph) {
+  history60.push({t: Math.round(now), pw, ph, U: U.slice(), dets: dets.filter(d => d.margin > 10).map(d => ({id: d.id, m: Math.round(d.margin), c: d.corners.map(p => [+p.x.toFixed(2), +p.y.toFixed(2)])}))});
+  if (history60.length > 60) history60.shift();
+}
+function reportState(text, ms) {
+  const b = $('report'); b.disabled = !!text && !ms; b.innerHTML = text || REPORT_LABEL;
+  if (ms) setTimeout(() => reportState(''), ms);
+}
+$('report').onclick = () => {
+  if (wantReport) return;
+  if (!source) { toast('Start the camera first: a report holds the picture you see.', 4000); return; }
+  const ok = load('laserMirrors.reportOk', {ok: false});
+  if (!ok.ok) {
+    if (!confirm('Report a problem: this sends the current camera picture, the app\'s settings and what it detected to Vincent Groenhuis\' server at the University of Twente. Send it?')) return;
+    save('laserMirrors.reportOk', {ok: true});   // asked once
+  }
+  wantReport = 1; reportState('&#8987;');
+};
+const jpegOf = (list, w, h, q) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); for (const l of list) x.drawImage(l, 0, 0);
+  return c.toDataURL('image/jpeg', q);
+};
+function reportFrame(DW, DH) { drawVideo(DW, DH, 0, 0); reportRaw = jpegOf([glc], DW, DH, 0.95); wantReport = 2; }
+function cameraInfo() {
+  const t = stream && stream.getVideoTracks()[0];
+  if (!t) return null;
+  const get = f => { try { return t[f] ? t[f]() : null; } catch (e) { return null; } }, drop = o => { if (o) { o = Object.assign({}, o); delete o.deviceId; delete o.groupId; } return o; };
+  return {label: t.label, key: camKey, settings: drop(get('getSettings')), capabilities: drop(get('getCapabilities')), all: cams.map(c => ({label: c.label, facing: c.facing}))};
+}
+async function sendReport(DW, DH, beams) {
+  wantReport = 3;
+  try {
+    const el = e => ({id: e.id, kind: e.kind || 'laser', p: e.p, d: e.d, N: e.N, hw: e.hw, f: e.f, R: e.R}), R = beams.R, settings = Object.assign({}, S);
+    delete settings.camdev;
+    const body = {app: 'LaserMirrors', version: VERSION, time: new Date().toISOString(), frame: reportRaw, view: jpegOf([glc, ov], DW, DH, 0.9),
+      settings, cubes: CFG, effective: Object.fromEntries([...tracks.keys()].map(id => [id, cubeCfg(id)])), lens: {fov: S.fov, k: S.lensK, saved: LENS_CAL}, calibration: lastCalib,
+      camera: cameraInfo(), picture: {source: srcSize(), shown: [DW, DH], searched: [procCanvas.width, procCanvas.height], video: source === video, hdr: !!hdr},
+      mode: GAME.on ? {level: GAME.li + 1, id: GAME.lv.id, phase: GAME.phase, status: $('gStatus').textContent, adjusted: GSTATE.adj[GAME.lv.id]} : 'free play',
+      selected, status: $('hud').textContent, up: U, upSeen: uSeen, tableH, layoutFrame, tracks: [...tracks].map(([id, t]) => Object.assign({id}, t)), tags: lastTags, frames: history60,
+      light: {main: R.main && {via: R.main.seq.map(e => e.id), end: R.main.end}, lasers: R.all.map(el), elements: R.els.map(el), wafers: [...waferStats],
+        landed: R.recs.slice(0, 200).map(r => ({on: r.m.id, s: r.s, h: r.h, I: r.I, key: r.key})), segments: beams.segs.slice(0, 1500).map(g => ({A: g.A, B: g.B, a: g.a, w: g.w}))},
+      device: {ua: navigator.userAgent, window: [innerWidth, innerHeight], dpr: devicePixelRatio, orientation: screen.orientation && screen.orientation.type}};
+    reportRaw = null;
+    const rs = await fetch(REPORT_URL, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined});
+    const a = await rs.json().catch(() => ({}));
+    if (!rs.ok) throw new Error(a.detail || `error ${rs.status}`);
+    reportState('&#10003;', 2000); toast(`Report #${a.number} sent. Thank you!`, 8000);
+  } catch (e) { reportState('&#10007;', 2000); toast('The report could not be sent: ' + e.message, 8000); }
+  wantReport = 0;
 }
 
 // ---------- video clip: the composed picture (video, beams, overlay) recorded for a few seconds ----------
@@ -492,17 +572,39 @@ function onTable(c) {
   return Math.abs(dh) > 0.015 ? c : sub(c, mul(U, dh));
 }
 
-function detectAndTrack(now, pw, ph, sx) {
+// Which way is up, from two side tags of one cube (their axes Ra, Rb) and its vertical edge v: 1 if v points up, -1 if
+// down, 0 if they do not say. Going round the cube counterclockwise seen from above, each side's tag is turned a quarter
+// turn more; read upside down, the turns run the other way. (Up to v31 the sign came from the last frame, so once
+// upside down it stayed so: beams ran under the table.)
+function upSign(Ra, Rb, v) {
+  const turn = (R, u) => {
+    let k = 0, b = -2;
+    for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2, d = dot(add(mul(R[0], Math.sin(a)), mul(R[1], -Math.cos(a))), u); if (d > b) { b = d; k = i; } }
+    return k;
+  };
+  const fits = u => dot(rotAbout(Ra[2], u, (turn(Rb, u) - turn(Ra, u)) * Math.PI / 2), Rb[2]) > 0.7;
+  const p = fits(v), n = fits(mul(v, -1));
+  return p === n ? 0 : p ? 1 : -1;
+}
+
+function detectAndTrack(now, pw, ph, DW, DH) {
+  const sx = DW / pw;
   const pctx = procCanvas.getContext('2d', {willReadFrequently: true});
-  pctx.drawImage(source, 0, 0, pw, ph);
+  // The picture shown and the one searched must be the same frame: a video moves on while the tags are
+  // being found, and the beam would trail behind the picture. So it goes to the GPU right here.
+  uploadVideo();
+  if (gl && lensKNow()) { drawVideo(DW, DH, 0); pctx.drawImage(glc, 0, 0, pw, ph); }   // with the lens distortion taken out
+  else pctx.drawImage(source, 0, 0, pw, ph);
   const px = pctx.getImageData(0, 0, pw, ph).data;
   if (!gray || gray.length !== pw * ph) gray = new Uint8Array(pw * ph);
   for (let i = 0, j = 0; j < gray.length; i += 4, j++) gray[j] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
-  const f = (pw / 2) / Math.tan(S.fov * Math.PI / 360);
+  const f = focalPx(pw, ph);
   api.pose(f, f, pw / 2, ph / 2);
-  api.M.HEAPU8.set(gray, api.buf(pw, ph, pw));
+  const buf = api.buf(pw, ph, pw);   // first: it may grow the memory, which replaces HEAPU8
+  api.M.HEAPU8.set(gray, buf);
   let dets = [];
   try { dets = readDetections(); } catch (e) { console.error(e); }
+  noteFrame(now, dets, pw, ph);
 
   const obs = new Map();   // id -> [cube sightings]
   lastTags = [];
@@ -521,15 +623,19 @@ function detectAndTrack(now, pw, ph, sx) {
     const normals = new Map();
     for (const d of list) {
       if (!normals.has(d.id)) normals.set(d.id, []);
-      normals.get(d.id).push(mul(d.pose.R[2], -1));
+      normals.get(d.id).push(d.pose.R);
     }
     let up = [0, 0, 0];
     for (const ns of normals.values()) for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) {
-      if (Math.abs(dot(ns[i], ns[j])) > 0.3) continue;                // not two faces of one cube (90 +- 17 degrees)
-      let v = cross(ns[i], ns[j]); const s = len(v);
+      if (Math.abs(dot(ns[i][2], ns[j][2])) > 0.3) continue;                // not two faces of one cube (90 +- 17 degrees)
+      let v = cross(ns[i][2], ns[j][2]); const s = len(v);
       v = mul(v, 1 / s);
-      const ref = uSeen && Math.abs(dot(v, U)) > 0.3 ? U : [0, -1, 0];   // camera held roughly upright
-      if (dot(v, ref) < 0) v = mul(v, -1);
+      const sg = S.turned ? upSign(ns[i], ns[j], v) : 0;
+      if (sg) v = mul(v, sg);
+      else {
+        const ref = uSeen && Math.abs(dot(v, U)) > 0.3 ? U : [0, -1, 0];   // camera held roughly upright
+        if (dot(v, ref) < 0) v = mul(v, -1);
+      }
       up = add(up, mul(v, s));
     }
     return len(up) > 0.5 ? norm(up) : null;
@@ -713,14 +819,15 @@ function tagShouldShow(tr, id, cam) {
   return false;
 }
 
-// ---------- field-of-view calibration ----------
-// With the wrong focal length the outlines still fit the picture, but depth is stretched relative
-// to width, which turns directions on the table (a mirror's diagonal, the laser's heading). Two side
-// tags of one cube must be 90 degrees apart and point back to the same cube centre; that holds only
-// for the true focal length. Pairs of such tags are collected (their corners), then the FOV that
-// fits them best is searched, solving each tag's pose from its corners for every candidate.
+// ---------- lens calibration ----------
+// Views of a cube showing two side faces: 8 corners whose places on the cube are known. The focal length
+// and distortion that let a rigid 40 mm cube land on all of them, with a free pose per view, are fitted
+// by least squares on the corners' distances in the picture (bundle adjustment). (Up to v31 each tag's pose
+// was solved by itself and their angle compared with 90 degrees: with a pixel of noise that is pulled far to
+// the wide side, up to 120 degrees for a 65 degree lens.) The fit also tells how sure it is; if that is
+// too poor, nothing is changed.
 let calib = null;   // {pairs: [{a, b (corner lists), cx, cy, w}], last, until}
-const CALIB_PAIRS = 40;
+const CALIB_PAIRS = 40, CALIB_MAX = 100, CALIB_SURE = 1;   // views to start fitting at and to give up at; wanted uncertainty (degrees)
 // Automatic: the same pairs are gathered all the time (a cube showing two side faces is common), and
 // every 10 new ones the best FOV is fitted again; it is taken when it fits clearly better than
 // the current one, and kept for this camera.
@@ -733,9 +840,9 @@ function autoFovCollect(dets, pw, ph, now) {
   if (autoFov.pairs.length > 60) autoFov.pairs.splice(0, autoFov.pairs.length - 60);
   if (autoFov.newPairs < 10 || autoFov.pairs.length < 12) return;
   autoFov.newPairs = 0;
-  const r = calibFit(autoFov.pairs), cur = calibError(autoFov.pairs, S.fov);
-  if (r.err < 0.75 * cur && Math.abs(r.fov - S.fov) >= 1) {
-    setFov(r.fov, true);
+  const r = lensFit(autoFov.pairs, false);
+  if (r && r.sd < 0.7 && r.rms < 1.5 && Math.abs(r.fov - S.fov) >= Math.max(1, 3 * r.sd)) {
+    setLens(r.fov, S.lensK, true);
     calibStatus(`Field of view adjusted to ${S.fov}° for this camera`); toast(`Camera FOV fitted: ${S.fov}° (saved for this camera)`, 5000);
     setTimeout(() => { if (!calib) calibStatus(''); }, 6000);
   }
@@ -743,7 +850,12 @@ function autoFovCollect(dets, pw, ph, now) {
 function calibCollect(dets, pw, ph, now) {
   collectPairs(calib, dets, pw, ph, now, 150);
   calibStatus();
-  if (calib.pairs.length >= CALIB_PAIRS) calibFinish();
+  const n = calib.pairs.length;
+  if (n >= CALIB_PAIRS && n >= (calib.next || 0)) {
+    calib.next = n + 15;
+    const r = lensFit(calib.pairs, true);
+    if ((r && r.sd <= CALIB_SURE && r.rms < 2) || n >= CALIB_MAX) calibFinish(r);
+  }
 }
 function collectPairs(into, dets, pw, ph, now, gap) {
   if (now - into.last < gap) return;
@@ -755,7 +867,13 @@ function collectPairs(into, dets, pw, ph, now, gap) {
     const size = d => Math.hypot(d.corners[0].x - d.corners[2].x, d.corners[0].y - d.corners[2].y);
     l.sort((a, b) => size(b) - size(a));
     if (size(l[1]) < 20) continue;
-    into.pairs.push({a: l[0].corners.map(p => [p.x, p.y]), b: l[1].corners.map(p => [p.x, p.y]), cx: pw / 2, cy: ph / 2, w: pw});
+    // a view like the last one of this cube adds nothing: something must have moved by 2% of the picture
+    const a = l[0].corners.map(p => [p.x, p.y]), b = l[1].corners.map(p => [p.x, p.y]);
+    const seen = into.seen = into.seen || {}, was = seen[id], tol = 0.02 * Math.max(pw, ph);
+    const near = (p, q) => p.every(c => q.some(e => Math.hypot(c[0] - e[0], c[1] - e[1]) < tol));
+    if (was && near([...a, ...b], was)) continue;
+    seen[id] = [...a, ...b];
+    into.pairs.push({a, b, cx: pw / 2, cy: ph / 2, w: pw, h: ph});
     into.last = now;
   }
 }
@@ -772,11 +890,8 @@ function tagPose(cs, f, cx, cy) {
   const H = [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1]];
   const col = j => [H[0][j] / f, H[1][j] / f, H[2][j]];
   const h1 = col(0), h2 = col(1), h3 = col(2), lam = Math.sqrt(len(h1) * len(h2));
-  let t = mul(h3, TAG / 2 / lam);
-  if (t[2] < 0) t = mul(t, -1);
-  let n = norm(cross(h1, h2));
-  if (dot(n, t) > 0) n = mul(n, -1);   // outward: towards the camera
-  return {t, n};
+  const sg = h3[2] < 0 ? -1 : 1, x = norm(mul(h1, sg)), y0 = mul(h2, sg), y = norm(sub(y0, mul(x, dot(x, y0))));
+  return {t: mul(h3, sg * TAG / 2 / lam), x, y, z: cross(x, y)};   // the tag's axes: x right, y down, z into it
 }
 function solve(A, b) {   // Gaussian elimination with partial pivoting
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -788,40 +903,136 @@ function solve(A, b) {   // Gaussian elimination with partial pivoting
   }
   return M.map((r, i) => r[n] / r[i]);
 }
-// Mean misfit of the pairs at a FOV: |angle between the faces - 90| in degrees + centre gap in mm.
-function calibError(pairs, fov) {
-  let e = 0;
-  for (const p of pairs) {
-    const f = (p.w / 2) / Math.tan(fov * Math.PI / 360);
-    const A = tagPose(p.a, f, p.cx, p.cy), B = tagPose(p.b, f, p.cx, p.cy);
-    if (!A || !B) { e += 90; continue; }
-    const ang = Math.acos(Math.max(-1, Math.min(1, dot(A.n, B.n)))) * 180 / Math.PI;
-    const gap = len(sub(sub(A.t, mul(A.n, HALF)), sub(B.t, mul(B.n, HALF)))) * 1000;
-    e += Math.min(Math.abs(ang - 90) + gap, 60);   // capped, so a bad pair cannot dominate
-  }
-  return e / pairs.length;
+// The corners of side face k's tag in the cube's own axes (as in cubeFromTag), and the tag's axes there.
+function faceTag(k, turned) {
+  const a = k * Math.PI / 2, th = turned ? a : 0, n = [Math.cos(a), Math.sin(a), 0], rt = [-Math.sin(a), Math.cos(a), 0], Z = [0, 0, 1];
+  const x = add(mul(Z, Math.sin(th)), mul(rt, Math.cos(th))), y = add(mul(Z, -Math.cos(th)), mul(rt, Math.sin(th)));
+  return {x, y, z: mul(n, -1), pts: [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([u, v]) => add(mul(n, HALF), add(mul(x, u * TAG / 2), mul(y, v * TAG / 2))))};
 }
-function calibFit(pairs) {
-  let best = 65, be = Infinity;
-  for (let fov = 30; fov <= 150; fov += 0.5) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
-  for (let fov = best - 0.5; fov <= best + 0.5; fov += 0.05) { const e = calibError(pairs, fov); if (e < be) { be = e; best = fov; } }
-  return {fov: best, err: be, at65: calibError(pairs, 65)};
+// q: a cube's pose {R: its axes in camera coordinates, t}. Distances (pixels) of its 8 corners from where they are seen.
+function lensRes(p, pts, q, f, k) {
+  const out = new Array(16);
+  for (let i = 0; i < 8; i++) {
+    const c = pts[i], P = add(q.t, add(mul(q.R[0], c[0]), add(mul(q.R[1], c[1]), mul(q.R[2], c[2])))), o = i < 4 ? p.a[i] : p.b[i - 4];
+    const z = Math.max(P[2], 1e-3), x = P[0] / z, y = P[1] / z, g = f * (1 + k * (x * x + y * y));
+    out[2 * i] = g * x + p.cx - o[0]; out[2 * i + 1] = g * y + p.cy - o[1];
+  }
+  return out;
+}
+const sq = r => r.reduce((t, x) => t + x * x, 0);
+function poseStep(q, d) {   // d: turn (rad, about the camera's axes), shift (m)
+  const w = [d[0], d[1], d[2]], a = len(w), k = a > 1e-12 ? mul(w, 1 / a) : [1, 0, 0];
+  const rot = v => add(add(mul(v, Math.cos(a)), mul(cross(k, v), Math.sin(a))), mul(k, dot(k, v) * (1 - Math.cos(a))));
+  return {R: q.R.map(rot), t: add(q.t, [d[3], d[4], d[5]])};
+}
+// Levenberg-Marquardt over every view's pose and ng shared unknowns (0: none, 1: log f, 2: and k), the poses
+// eliminated view by view. V: [{p, pts, q}]. Returns {f, k, V, cost, S (the shared unknowns' normal matrix)}.
+function lensLM(V, f, k, ng, iters, lam0 = 1e-3) {
+  const KP = 0.5 / 0.15;   // k is weakly held near 0 (+-0.15), for views that say nothing about it
+  const costOf = (V, f, k) => V.reduce((t, v) => t + sq(lensRes(v.p, v.pts, v.q, f, k)), 0) + (ng > 1 ? (KP * k) ** 2 : 0);
+  let cost = costOf(V, f, k), lam = lam0, S = null;
+  const E = 1e-6;
+  for (let it = 0; it < iters; it++) {
+    const N = V.map(v => {
+      const r0 = lensRes(v.p, v.pts, v.q, f, k), J = [];
+      for (let j = 0; j < 6; j++) { const d = [0, 0, 0, 0, 0, 0]; d[j] = E; J.push(lensRes(v.p, v.pts, poseStep(v.q, d), f, k).map((x, i) => (x - r0[i]) / E)); }
+      if (ng > 0) J.push(lensRes(v.p, v.pts, v.q, f * (1 + E), k).map((x, i) => (x - r0[i]) / E));
+      if (ng > 1) J.push(lensRes(v.p, v.pts, v.q, f, k + E).map((x, i) => (x - r0[i]) / E));
+      const H = J.map(a => J.map(b => a.reduce((t, x, i) => t + x * b[i], 0))), g = J.map(a => a.reduce((t, x, i) => t + x * r0[i], 0));
+      return {H, g};
+    });
+    let done = false;
+    for (let tries = 0; tries < 8; tries++) {
+      const Sg = Array.from({length: ng}, () => new Array(ng).fill(0)), bg = new Array(ng).fill(0), parts = [];
+      let bad = false;
+      if (ng > 1) { Sg[1][1] += KP * KP; bg[1] -= KP * KP * k; }
+      for (const {H, g} of N) {
+        const A = H.slice(0, 6).map((row, i) => row.slice(0, 6).map((x, j) => i === j ? x * (1 + lam) + 1e-9 : x));
+        const y0 = solve(A, g.slice(0, 6).map(x => -x)), Y = [];
+        for (let m = 0; m < ng; m++) Y.push(solve(A, H.slice(0, 6).map(row => row[6 + m])));
+        if (!y0 || Y.some(y => !y)) { bad = true; break; }
+        parts.push([y0, Y]);
+        for (let m = 0; m < ng; m++) {
+          bg[m] -= g[6 + m]; for (let j = 0; j < 6; j++) bg[m] -= H[6 + m][j] * y0[j];
+          for (let n = 0; n < ng; n++) { Sg[m][n] += H[6 + m][6 + n]; for (let j = 0; j < 6; j++) Sg[m][n] -= H[6 + m][j] * Y[n][j]; }
+        }
+      }
+      const dg = bad ? null : ng ? solve(Sg.map((row, i) => row.map((x, j) => i === j ? x * (1 + lam) + 1e-9 : x)), bg) : [];
+      if (dg) {
+        const f1 = ng > 0 ? f * Math.exp(Math.max(-0.3, Math.min(0.3, dg[0]))) : f, k1 = ng > 1 ? Math.max(-0.6, Math.min(0.6, k + dg[1])) : k;
+        const V1 = V.map((v, i) => ({p: v.p, pts: v.pts, q: poseStep(v.q, parts[i][0].map((x, j) => x - dg.reduce((t, d, m) => t + d * parts[i][1][m][j], 0)))}));
+        const c1 = costOf(V1, f1, k1);
+        if (c1 < cost) { done = cost - c1 < 1e-7 * cost; V = V1; f = f1; k = k1; cost = c1; lam = Math.max(1e-9, lam / 10); S = S && !lam0 ? S : Sg; break; }
+      }
+      lam = Math.max(lam * 10, 1e-9);
+      if (tries === 7) done = true;
+      S = S || Sg;
+    }
+    if (done) break;
+  }
+  return {f, k, V, cost, S};
+}
+// The start for one view at focal length f: which two faces they are (by the tags' turns) and the cube's pose, as fits best.
+function viewStart(p, f, turned) {
+  let best = null;
+  const A = tagPose(p.a, f, p.cx, p.cy), B = tagPose(p.b, f, p.cx, p.cy);
+  for (let ka = 0; ka < (turned ? 4 : 1); ka++) for (const kb of [(ka + 1) % 4, (ka + 3) % 4]) {
+    const Fa = faceTag(ka, turned), Fb = faceTag(kb, turned), pts = [...Fa.pts, ...Fb.pts];
+    for (const [T, F] of [[A, Fa], [B, Fb]]) {
+      if (!T) continue;
+      const R = [0, 1, 2].map(i => add(mul(T.x, F.x[i]), add(mul(T.y, F.y[i]), mul(T.z, F.z[i]))));
+      const l = lensLM([{p, pts, q: {R, t: add(T.t, mul(T.z, HALF))}}], f, 0, 0, 6);
+      if (l.V[0].q.t[2] > 0.03 && (!best || l.cost < best.cost)) best = {cost: l.cost, v: l.V[0]};
+    }
+  }
+  return best;
+}
+// Returns {fov (across the long side), k, sd (uncertainty of fov, degrees), rms (pixels per corner), n (views used)} or null.
+function lensFit(pairs, withK) {
+  if (pairs.length < 5) return null;
+  const half = Math.max(pairs[0].w, pairs[0].h) / 2, fovOf = f => 2 * Math.atan(half / f) / RAD;
+  let best = null;
+  for (const fov of [45, 65, 100]) {
+    const f = half / Math.tan(fov * RAD / 2);
+    let V = pairs.map(p => viewStart(p, f, S.turned)).filter(Boolean).map(b => b.v);
+    if (V.length < 5) continue;
+    let r = lensLM(V, f, 0, 1, 25);
+    for (let round = 0; round < 2; round++) {   // views that do not fit (a misread corner, a moving cube) are left out
+      const e = r.V.map(v => Math.sqrt(sq(lensRes(v.p, v.pts, v.q, r.f, r.k)) / 8)), med = [...e].sort((a, b) => a - b)[e.length >> 1];
+      const keep = r.V.filter((v, i) => e[i] <= Math.max(3 * med, 0.3));
+      if (keep.length < 5) break;
+      r = lensLM(keep, r.f, r.k, withK ? 2 : 1, 25);
+    }
+    r.rms = Math.sqrt(r.cost / (8 * r.V.length));
+    // most views used, then the smallest misfit
+    if (!best || r.rms / r.V.length < best.rms / best.V.length) best = r;
+  }
+  if (!best) return null;
+  best.S = lensLM(best.V, best.f, best.k, withK ? 2 : 1, 1, 0).S;   // undamped, at the solution: how sure it is
+  const n = best.V.length, ng = withK ? 2 : 1, s2 = Math.max(0.04, best.cost / Math.max(1, 10 * n - ng));
+  const sd = j => { const x = best.S && solve(best.S, Array.from({length: ng}, (_, i) => i === j ? 1 : 0)); return x && x[j] > 0 ? Math.sqrt(s2 * x[j]) : Infinity; };
+  if (withK && Math.abs(best.k) < 2.5 * sd(1)) return lensFit(pairs, false);   // no distortion to speak of
+  const a = half / best.f;
+  return {fov: fovOf(best.f), k: best.k, sd: sd(0) * 2 * a / (1 + a * a) / RAD, rms: best.rms, n};
 }
 function calibStatus(msg) {
-  $('calibMsg').textContent = msg || (calib ? `Show a cube with two side faces visible (a corner towards the camera), in different places: ${calib.pairs.length}/${CALIB_PAIRS}` : '');
+  $('calibMsg').textContent = msg || (calib ? `Show a cube close by with a corner towards the camera, and move it (or the phone) slowly to all parts of the picture: ${calib.pairs.length}/${calib.pairs.length < CALIB_PAIRS ? CALIB_PAIRS : CALIB_MAX + ' (not certain enough yet: closer, and near the edges too)'}` : '');
 }
-function calibFinish() {
+function calibFinish(r) {
   const pairs = calib.pairs; calib = null;
   api.opts(1.5, 0.0, 1, 1, 0, 1, 0);
-  $('calib').textContent = 'Calibrate FOV';
-  if (pairs.length < 5) { calibStatus('Too few views of two faces of a cube; nothing changed.'); return; }
-  const r = calibFit(pairs);
-  setFov(r.fov, true); resetTracking();
-  calibStatus(`FOV set to ${S.fov}° (fit error ${r.err.toFixed(1)}, was ${r.at65.toFixed(1)} at 65°)`);
-  setTimeout(() => { if (!calib) calibStatus(''); }, 8000);
+  $('calib').textContent = 'Calibrate camera';
+  if (r === undefined) r = lensFit(pairs, true);
+  lastCalib = {pairs, fit: r, at: new Date().toISOString()};
+  const end = msg => { calibStatus(msg); toast(msg, 8000); setTimeout(() => { if (!calib) calibStatus(''); }, 12000); };
+  if (!r) { end('Too few views of two faces of a cube; nothing changed.'); return; }
+  if (r.sd > 2.5 || r.rms > 3) { end(`Calibration not reliable (${r.fov.toFixed(0)}° ± ${r.sd.toFixed(1)}°, corners ${r.rms.toFixed(1)} px off); nothing changed. Hold the cube closer and show it in all parts of the picture.`); return; }
+  setLens(r.fov, r.k, true); resetTracking();
+  end(`Camera calibrated: FOV ${S.fov}° ± ${r.sd.toFixed(1)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; corners fit within ${r.rms.toFixed(1)} px`);
 }
 $('calib').onclick = () => {
   if (calib) { calibFinish(); return; }
+  if (!source) return;
   calib = {pairs: [], last: 0}; $('calib').textContent = 'Finish calibration'; calibStatus();
   api.opts(1.0, 0.0, 1, 1, 0, 1, 0);   // full-resolution quads: finds the slanted second face more often (slower)
 };
@@ -894,9 +1105,10 @@ const DIFFUSE = 3;   // degrees: the F's points scatter light within this cone a
 // The rays a source sends: {o: where they leave, rays: [{P, d, meta}], wide: drawn as one broad beam, sheet: light
 // drawn between neighbouring rays (wRef: their gap that counts as brightness 1)}. meta: i (index in a fan, for the
 // mask), col/row (neighbours), main (the ray the status line follows), obj (the object point it comes from), hue.
+const SOFT_N = 21, BEAM_A = 2, BEAM_W = 0.4;   // one beam: its brightness, and its width relative to Flare size
 function makeRays(L, lv) {
-  const cfg = L.cfg, sp = lv ? lv.src : {type: (cfg.beam || S.beam) === 'straight' ? 'straight' : 'fan',
-    div: cfg.div !== undefined ? cfg.div : S.div, n: Math.max(1, Math.round(cfg.rays !== undefined ? cfg.rays : S.rays))};
+  const cfg = L.cfg, sp = lv ? lv.src : {type: 'fan', div: cfg.div !== undefined ? cfg.div : SRC0.div, n: Math.max(1, Math.round(cfg.rays !== undefined ? cfg.rays : SRC0.rays))};
+  if (!lv && sp.n === 1) sp.type = sp.div > 0 ? 'soft' : 'straight';   // one beam: straight, or widening
   const D = [L.d[0], L.d[1], 0], Lp = [-L.d[1], L.d[0], 0], Up = [0, 0, 1];
   const o = [L.p[0] + L.d[0] * LASER_FRONT, L.p[1] + L.d[1] * LASER_FRONT, L.p[2]];
   const dir = (ah, av) => norm(add(add(D, mul(Lp, Math.tan(ah))), mul(Up, Math.tan(av))));
@@ -904,7 +1116,10 @@ function makeRays(L, lv) {
   const rays = [], out = {o, rays, wide: false, sheet: false, wRef: 0, alpha: 1, n: 1};
   const v3 = !!(lv && lv.v3);
   if (sp.type === 'straight') { rays.push({P: o, d: D, meta: {i: 0, col: 0, row: 0, main: true}}); out.wide = true; }
-  else if (sp.type === 'fan') {
+  else if (sp.type === 'soft') {   // one widening beam: traced as SOFT_N rays, drawn as wide as the gaps between them, so they melt together
+    for (let i = 0; i < SOFT_N; i++) rays.push({P: o, d: dir(sp.div * RAD * (2 * i / (SOFT_N - 1) - 1), 0), meta: {col: i, row: 0, main: i === (SOFT_N - 1) >> 1}});
+    out.soft = true;
+  } else if (sp.type === 'fan') {
     const n = sp.n || 15, dv = sp.div * RAD;
     for (let i = 0; i < n; i++) rays.push({P: o, d: dir(n === 1 ? 0 : dv * (2 * i / (n - 1) - 1), 0), meta: {i, col: i, row: 0, main: i === (n - 1) >> 1, sheet: true}});
     out.sheet = true; out.wRef = 0.1 * 2 * Math.max(dv, 0.002) / Math.max(1, n - 1);
@@ -927,7 +1142,8 @@ function makeRays(L, lv) {
   }
   for (const r of rays) r.from = o;
   out.n = rays.length;
-  if (!out.wide && !out.w) out.alpha = sp.obj ? Math.min(1, 5 / rays.length) : Math.min(1, 1.7 / Math.sqrt(rays.length));   // thin rays: together about as bright as one beam (bundles from many points overlap: dimmer)
+  if (out.wide || out.soft) out.alpha = BEAM_A;
+  else if (!out.w) out.alpha = sp.obj ? Math.min(1, 5 / rays.length) : Math.min(1, 1.7 / Math.sqrt(rays.length));   // thin rays: together about as bright as one beam (bundles from many points overlap: dimmer)
   return out;
 }
 
@@ -1024,7 +1240,7 @@ function traceBeams(now) {
   const period = Math.floor(now / ((rc.period || MASK_PERIOD / 1000) * 1000));
   if (period !== mask.period || mask.open !== open) { mask.period = period; mask.open = open; mask.blocked = new Map(); }
   const row = ((period % mask.rows) + mask.rows) % mask.rows, rowOff = useMask && !v3 ? ((mask.rows - 1) / 2 - row) * ROW_PITCH : 0;
-  let budget = 20000, main = null, masked = 0, sent = 0;
+  let budget = 20000, main = null, masked = 0, sent = 0, tilt = 0;   // tilt: rowOff for a source whose fan the mask cuts up, 0 for a single beam (it stays level)
 
   // Every ray is traced on its own (no mirror snap here): it meets the first element in its way, so a fan that only
   // partly falls on a mirror splits - part is reflected, the rest runs on past it. Branches (a half-transparent
@@ -1070,7 +1286,7 @@ function traceBeams(now) {
           const glow = (dz = 0) => { hm[0] += best.q[0]; hm[1] += best.q[1]; hm[2] += best.q[2] + dz; hm[3]++; hm[5] += I; hits.set(m, hm); };
           if (m.kind === 'wafer' || m.kind === 'camera') {   // the end of the light path: absorbed, its spot measured
             let h = v3 ? best.h : 0;
-            if (viaRet && rowOff) { h = rowOff; path.waf = true; }
+            if (viaRet && tilt) { h = tilt; path.waf = true; }
             glow(h - (v3 ? best.h : 0));
             if (side > 0 || !lv) recs.push({m, s: best.s, h, I, L: Lp, seq, d, meta: ray.meta, key});
             end = m.kind;
@@ -1108,14 +1324,40 @@ function traceBeams(now) {
     }
     return hits;
   };
+  // One widening beam: each of its rays is drawn as wide as the gap to its neighbours, in steps along its way, and
+  // dimmed by how many overlap there, so together they show as one smooth beam that narrows to a line at a focus.
+  const emitSoft = (ps, src, L) => {
+    const groups = new Map(), W = S.beamD / 1000 / 0.36, s0 = 0.2 * W * BEAM_W;   // s0: the core's half width of a straight beam (m)
+    for (const p of ps) { if (!groups.has(p.gk)) groups.set(p.gk, []); groups.get(p.gk).push(p); }
+    for (const p of ps) {
+      let u = 0;
+      const mates = groups.get(p.gk).filter(q => Math.abs(q.meta.col - p.meta.col) === 1);
+      p.segs.forEach((g, k) => {
+        const near = mates.map(q => q.segs[k]).filter(q => q && q.key === g.key), n = 8, l = len(sub(g.B, g.A));
+        const at = t => {
+          const P = lerp3(g.A, g.B, t), gap = near.length ? near.reduce((x, q) => x + len(sub(lerp3(q.A, q.B, t), P)), 0) / near.length : 0;
+          const sg = Math.max(s0, 1.1 * gap), over = Math.min(SOFT_N, Math.max(1, sg * 1.77 / Math.max(gap, 1e-9)));
+          return {P, w: sg / (0.2 * W), a: src.alpha * g.I * (g.fade ? 1 - t : 1) / over * Math.pow(s0 / (s0 + (SOFT_N - 1) / 2 * gap), 0.35)};
+        };
+        let a = at(0);
+        for (let j = 1; j <= n; j++) {
+          const b = at(j / n);
+          segs.push({A: W3(a.P), B: W3(b.P), u0: u + l * (j - 1) / n, u1: u + l * j / n, w: a.w, w2: b.w, a: a.a, a2: b.a, pa: j === 1 ? g.pa : 0.004, pb: j === n ? g.pb : 0.004, h: L.hue});
+          a = b;
+        }
+        u += l;
+      });
+    }
+  };
   // The drawing: every piece of every ray, and (fans, cones' middle rows) the light between neighbouring rays.
   const emit = (ps, src, L) => {
+    if (src.soft) { emitSoft(ps, src, L); return; }
     for (const path of ps) {
       let u = 0;
       const hue = path.meta.hue !== undefined ? path.meta.hue - HUE0 : L.hue;
       for (const g of path.segs) {
         const l = len(sub(g.B, g.A));
-        segs.push({A: W3(g.A), B: W3(g.B), u0: u, u1: u + l, fade: !!g.fade, w: src.w || (src.wide ? 0.4 : S.rayD / S.beamD), a: src.alpha * g.I, pa: g.pa, pb: g.pb, h: hue});
+        segs.push({A: W3(g.A), B: W3(g.B), u0: u, u1: u + l, fade: !!g.fade, w: src.w || (src.wide ? BEAM_W : S.rayD / S.beamD), a: src.alpha * g.I, pa: g.pa, pb: g.pb, h: hue});
         u += l;
       }
     }
@@ -1171,17 +1413,15 @@ function traceBeams(now) {
       sent += n;
     } else sent += src.rays.length;
     flares.push({P: W3(src.o), s: 0.7, a: 0.8, top: true, h: L.hue});
+    tilt = src.n > 1 && src.rays[0].meta.i !== undefined ? rowOff : 0;
     const p0 = paths.length, hits = trace(L, src.rays), mine = paths.slice(p0);
     // The reticle's tilt: after it, a ray climbs (or sinks) evenly along its path, reaching its row's
-    // height at the wafer; a ray that misses the wafer climbs as steeply as those that hit it.
-    if (rowOff) {
+    // height at the wafer. A ray that misses the wafer stays level, at the height of the mirrors.
+    if (tilt) {
       const segLen = g => Math.hypot(g.B[0] - g.A[0], g.B[1] - g.A[1]);
-      const after = p => p.segs.slice(p.ret).reduce((l, g) => l + segLen(g), 0);
-      const wl = mine.filter(p => p.waf && p.ret !== undefined).map(after);
-      const lRef = wl.length ? wl.reduce((x, y) => x + y) / wl.length : 0.2;
       for (const p of mine) {
-        if (p.ret === undefined) continue;
-        const k = rowOff / (p.waf ? after(p) || lRef : lRef);
+        if (!p.waf || p.ret === undefined) continue;
+        const k = tilt / (p.segs.slice(p.ret).reduce((l, g) => l + segLen(g), 0) || 0.2);
         let c = 0;
         for (let j = p.ret; j < p.segs.length; j++) {
           const g = p.segs[j], l = segLen(g);
@@ -1197,6 +1437,7 @@ function traceBeams(now) {
   }
   // A reticle with the F (level 5): every point of the F that the source lights scatters light out of the
   // reticle's face, a small cone around its normal; the mirrors may image those points onto the wafer.
+  tilt = 0;
   for (const [m, pts] of lit) {
     m.litN = 0;
     if (!pts.length) continue;
@@ -1249,6 +1490,8 @@ function traceBeams(now) {
       if (k >= 0 && k < nb && kz >= 0 && kz < WAFER_VBINS) dose[kz * nb + k] = Math.min(1, dose[kz * nb + k] + dt * Iv);
     }
   }
+  const soft = on.length > 0 && on.every(L => !lv && (L.cfg.rays === 1));
+  for (const st of waferStats.values()) st.soft = soft;
   const R = {recs, main, sent, masked, els, lasers: on, all: lasers, lit};
   if (lv && lv.inter) R.inter = interference(recs, els, lv);
   if (lit.size) R.fimg = fImage(recs, lit, lv);
@@ -1819,10 +2062,20 @@ function program(vs, fs) {
   const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
   return {p, u};
 }
-let progVideo, progDepth, progBeam, tex, vbo;
+let progVideo, progDepth, progBeam, progTone, tex, vbo, hdr = null, hdrOk = false;
 if (gl) {
   progVideo = program(`in vec2 aP; out vec2 vT; void main(){ vT = vec2(aP.x*0.5 + 0.5, 0.5 - aP.y*0.5); gl_Position = vec4(aP, 0.0, 1.0); }`,
-    `in vec2 vT; uniform sampler2D uTex; uniform float uDark; out vec4 o; void main(){ o = vec4(texture(uTex, vT).rgb*(1.0 - uDark), 1.0); }`);
+    // the lens distortion (uLens) is taken out: a straight-lines picture point is looked up where the real lens put it
+    `in vec2 vT; uniform sampler2D uTex; uniform float uDark, uLens; uniform vec2 uHalf; out vec4 o;
+     void main(){ vec2 n = (vT*2.0 - 1.0)*uHalf; float r2 = dot(n, n); vec2 t = 0.5 + (vT - 0.5)*(1.0 + uLens*r2);
+       bool ok = 1.0 + 3.0*uLens*r2 > 0.0 && all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, vec2(1.0)));
+       o = vec4(ok ? texture(uTex, t).rgb*(1.0 - uDark) : vec3(0.0), 1.0); }`);
+  // The light adds up in a buffer without an upper limit and is then toned down like a camera's exposure: where many
+  // rays overlap (near the source, at a focus) it gets brighter but keeps its colour instead of burning out to white.
+  progTone = program(`in vec2 aP; void main(){ gl_Position = vec4(aP, 0.0, 1.0); }`,
+    `uniform sampler2D uTex; out vec4 o; void main(){ vec3 c = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0).rgb; float m = max(c.r, max(c.g, c.b));
+       if (m < 0.002) discard; float t = 0.95*(1.0 - exp(-1.3*m)); o = vec4(c/m*t, 0.6*t); }`);
+  hdrOk = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
   progDepth = program(`in vec3 aP; ${PROJ} void main(){ gl_Position = project(aP); }`, `out vec4 o; void main(){ o = vec4(0.0); }`);
   progBeam = program(`in vec3 aP; in vec4 aA; in float aH; out vec4 vA; out float vH; ${PROJ} void main(){ vA = aA; vH = aH; gl_Position = project(aP); }`,
     `in vec4 vA; in float vH; uniform float uTime, uGain; out vec4 o;
@@ -1913,10 +2166,10 @@ function beamGeometry(segs, flares, sheets) {
     let A = g.A, B = g.B; hue = g.h || 0;
     if (A[2] < 0.03 && B[2] < 0.03) continue;
     const D = sub(B, A);
-    const w = W * (g.w || 1), ia = g.a === undefined ? 1 : g.a;
-    const sA = mul(norm(cross(D, A)), w), sB = mul(norm(cross(D, B)), w);
+    const w = W * (g.w || 1), ia = g.a === undefined ? 1 : g.a, ib = g.a2 === undefined ? ia : g.a2;
+    const sA = mul(norm(cross(D, A)), w), sB = mul(norm(cross(D, B)), g.w2 ? W * g.w2 : w);
     const pa = pull(A, g.pa === undefined ? 0.004 : g.pa), pb = pull(B, g.pb === undefined ? 0.004 : g.pb);
-    const a0 = [-1, g.u0, 0, ia], a1 = [1, g.u0, 0, ia], b0 = [-1, g.u1, 0, g.fade ? 0 : ia], b1 = [1, g.u1, 0, g.fade ? 0 : ia];
+    const a0 = [-1, g.u0, 0, ia], a1 = [1, g.u0, 0, ia], b0 = [-1, g.u1, 0, g.fade ? 0 : ib], b1 = [1, g.u1, 0, g.fade ? 0 : ib];
     const v = [[sub(pa, sA), a0], [add(pa, sA), a1], [add(pb, sB), b1], [sub(pb, sB), b0]];
     for (const i of [0, 1, 2, 0, 2, 3]) vtx(v[i][0], v[i][1]);
   }
@@ -1935,16 +2188,47 @@ function beamGeometry(segs, flares, sheets) {
   return new Float32Array(out);
 }
 
-function render(now, DW, DH, beams, upload) {
-  if (glc.width !== DW || glc.height !== DH) { glc.width = DW; glc.height = DH; upload = true; }
-  gl.viewport(0, 0, DW, DH);
+// The buffer the light is added up in (half floats, smoothed edges, its own depth). Null where the browser has none: then straight onto the picture.
+function hdrBuffer(w, h) {
+  if (!hdrOk) return null;
+  if (hdr && hdr.w === w && hdr.h === h) return hdr;
+  if (hdr) { gl.deleteFramebuffer(hdr.fb); gl.deleteFramebuffer(hdr.out); gl.deleteRenderbuffer(hdr.col); gl.deleteRenderbuffer(hdr.dep); gl.deleteTexture(hdr.tex); }
+  const n = Math.min(4, (gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) || [0])[0] || 0);
+  hdr = {w, h, fb: gl.createFramebuffer(), out: gl.createFramebuffer(), col: gl.createRenderbuffer(), dep: gl.createRenderbuffer(), tex: gl.createTexture()};
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hdr.fb);
+  for (const [rb, fmt, at] of [[hdr.col, gl.RGBA16F, gl.COLOR_ATTACHMENT0], [hdr.dep, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]]) {
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, fmt, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, rb);
+  }
+  let ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindTexture(gl.TEXTURE_2D, hdr.tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, w, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hdr.out); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, hdr.tex, 0);
+  ok = ok && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) { hdrOk = false; hdr = null; }
+  return hdr;
+}
+const QUAD = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
+function uploadVideo() {
+  if (!gl) return;
   gl.bindTexture(gl.TEXTURE_2D, tex);
-  if (upload) try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source); } catch (e) {}
+  try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source); } catch (e) {}
+}
+function drawVideo(DW, DH, dark, lens = lensKNow()) {
+  if (glc.width !== DW || glc.height !== DH) { glc.width = DW; glc.height = DH; }
+  gl.viewport(0, 0, DW, DH); gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
-  gl.useProgram(progVideo.p); gl.uniform1f(progVideo.u.uDark, S.darken / 100);
-  drawArrays(progVideo, new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]), 2, [['aP', 2, 0]]);
+  const f = focalPx(DW, DH);
+  gl.useProgram(progVideo.p); gl.uniform1f(progVideo.u.uDark, dark); gl.uniform1f(progVideo.u.uLens, lens);
+  gl.uniform2f(progVideo.u.uHalf, DW / 2 / f, DH / 2 / f);
+  drawArrays(progVideo, QUAD, 2, [['aP', 2, 0]]);
+}
 
-  const f = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+function render(now, DW, DH, beams) {
+  drawVideo(DW, DH, S.darken / 100);
+  const f = focalPx(DW, DH), H = hdrBuffer(DW, DH);
+  if (H) { gl.bindFramebuffer(gl.FRAMEBUFFER, H.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
   const setK = pr => { gl.useProgram(pr.p); gl.uniform4f(pr.u.uK, f, f, DW / 2, DH / 2); gl.uniform2f(pr.u.uWH, DW, DH); };
   gl.clear(gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
@@ -1963,13 +2247,20 @@ function render(now, DW, DH, beams, upload) {
   // box cuts it off with a hard edge wherever its side is nearer the camera than the glow.
   const tg = beamGeometry([], beams.flares.filter(f => f.top), []);
   if (tg.length) { gl.disable(gl.DEPTH_TEST); drawArrays(progBeam, tg, 8, [['aP', 3, 0], ['aA', 4, 3], ['aH', 1, 7]]); }
+  if (H) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, H.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, H.out);
+    gl.blitFramebuffer(0, 0, DW, DH, 0, 0, DW, DH, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, H.tex);
+    gl.disable(gl.DEPTH_TEST); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    drawArrays(progTone, QUAD, 2, [['aP', 2, 0]]);
+  }
   gl.depthMask(true); gl.disable(gl.BLEND);
 }
 
 // ---------- overlay: tags, cubes (hidden ones dashed), the selected cube ----------
 let selected = null;
 function projector(DW, DH) {
-  const f = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+  const f = focalPx(DW, DH);
   return P => P[2] > 0.02 ? [f * P[0] / P[2] + DW / 2, f * P[1] / P[2] + DH / 2] : null;
 }
 function cubeEdges(tr) {
@@ -2093,7 +2384,7 @@ function drawOverlay(DW, DH, now) {
       const lb = proj(add(tr.c, mul(U, -HALF)));
       let text = cubeLabel(id, cf);
       const ws = cf.role === 'wafer' && !(GAME.on && GAME.lv.v3) && waferStats.get(id);   // (rays split up or come from many points: no count)
-      if (ws && ws.n) text += ` ${ws.n}/${ws.total} rays` + (ws.n > 1 ? `, ${ws.w.toFixed(1)} mm` : '');
+      if (ws && ws.n) text += (ws.soft ? ` ${Math.round(100 * ws.n / ws.total)}% of the beam` : ` ${ws.n}/${ws.total} rays`) + (ws.n > 1 ? `, ${ws.w.toFixed(1)} mm` : '');
       if (ws && ws.score !== null && ws.score !== undefined && !GAME.on) text += ` · ${ws.score}% in target (best ${bestScore.get(id) || 0}%)`;
       if (lb) { octx.fillStyle = cf.role === 'mirror' || cf.role === 'lens' ? 'rgba(235,210,255,0.85)' : 'rgba(255,225,140,0.9)'; octx.fillText(text, lb[0] - 18, lb[1] + Math.round(DW / 45)); }
     }
@@ -2160,7 +2451,7 @@ function drawOverlay(DW, DH, now) {
       const T = rotAbout(tr.X, U, discAngle(cf.role) + cf.turn * Math.PI / 2), N = cross(U, T);
       const mid = add(add(tr.c, mul(U, HALF + S.beamH / 1000)), mul(N, 0.0015));
       if (dot(N, mid) < 0) {   // its front faces the camera
-        const fpx = (DW / 2) / Math.tan(S.fov * Math.PI / 360);
+        const fpx = focalPx(DW, DH);
         const span = Math.max(ROW_PITCH / 2, (mask.rows - 1) / 2 * ROW_PITCH), {dose, nb, hw} = im;   // rainbow over the rows: red at the top to violet at the bottom (the beams stay purple)
         for (let kz = 0; kz < WAFER_VBINS; kz++) for (let k = 0; k < nb; k++) {
           const v = dose[kz * nb + k];
@@ -2212,7 +2503,8 @@ ov.addEventListener('click', e => {
 });
 // The selected cube's own settings: sliders, each shown for the roles it belongs to. Stored with the cube's
 // role and turn (euvMirrors.cubes); Defaults drops them again.
-const ctlVal = (c, id, cfg) => c.get ? c.get(id, cfg) : cfg[c.k] !== undefined ? cfg[c.k] : typeof c.def === 'function' ? c.def() : c.def;
+// glob: a setting of the picture as a whole (S), shown on the source's panel.
+const ctlVal = (c, id, cfg) => c.glob ? S[c.k] : c.get ? c.get(id, cfg) : cfg[c.k] !== undefined ? cfg[c.k] : typeof c.def === 'function' ? c.def() : c.def;
 const CTL = [
   {k: 'f', roles: ['mirror'], mode: 'free', name: 'Focal length', min: -40, max: 40, step: 0.5,
     title: 'The slider sets 1/f (dioptres): the middle is a flat mirror (f infinite), right concave (focusing, f > 0), left convex (spreading, f < 0)',
@@ -2226,16 +2518,21 @@ const CTL = [
     title: 'How wide the disc acts for the light. Larger than the real 40 mm makes aligning several mirrors easier; the virtual surface is drawn dashed',
     text: v => `${v} mm` + (v === 40 ? ' (real)' : ' (virtual)')},
   {k: 'on', type: 'check', roles: ['laser'], name: 'Laser on', def: true, title: 'Switch this source off (its housing still blocks light)'},
-  {k: 'beam', type: 'select', roles: ['laser'], mode: 'free', name: 'Beam', def: () => S.beam, opts: [['diverging', 'diverging fan'], ['straight', 'straight beam']],
-    title: 'A diverging fan of rays (EUV source) or one straight laser beam (otherwise the Source setting)'},
+  {k: 'beam', type: 'select', roles: ['laser'], mode: 'free', name: 'Beam', opts: [['diverging', 'diverging fan'], ['straight', 'straight beam']],
+    title: 'A diverging fan of rays (EUV source), or one laser beam: straight, or widening with Beam angle',
+    get: (id, cfg) => cfg.rays === 1 ? 'straight' : 'diverging', put: v => v === 'straight' ? {rays: 1, div: 0} : {rays: undefined, div: undefined}},
   {k: 'hue', roles: ['laser'], mode: 'free', name: 'Colour', min: 0, max: 360, step: 5, def: HUE0,
     title: 'The colour of this source\'s beam (the wafer\'s imprint stays rainbow)', text: v => v === HUE0 ? 'purple (EUV)' : `hue ${v}°`, paint: v => `hsl(${v},100%,72%)`},
-  {k: 'rays', roles: ['laser'], mode: 'free', name: 'Rays', min: 1, max: 41, step: 2, def: () => S.rays,
-    title: 'Rays in this source\'s fan: few to see the paths, many for a fine imprint (otherwise the Rays setting)', text: v => `${v}`},
-  {k: 'div', roles: ['laser'], mode: 'free', name: 'Beam angle', min: 0, max: 30, step: 0.5, def: () => S.div,
-    title: 'Half angle of the fan of rays (the Divergence setting, for this source only)', text: v => `± ${v}°`},
-  {k: 'aim', roles: ['laser'], name: 'Aim', min: -45, max: 45, step: 0.5, def: 0,
-    title: 'Turns the beam away from the housing\'s straight-ahead direction', text: v => `${v > 0 ? '+' : ''}${v}°`},
+  {k: 'rays', roles: ['laser'], mode: 'free', name: 'Rays', min: 1, max: 41, step: 2, def: SRC0.rays,
+    title: 'Rays in the fan: few to see the paths, many for a fine imprint; 1 is a single beam', text: v => v === 1 ? '1 (one beam)' : `${v}`,
+    put: v => v > 1 && cubeCfg(selected).div === 0 ? {rays: v, div: undefined} : {rays: v}},   // several rays on top of each other make no sense: open the fan
+  {k: 'div', roles: ['laser'], mode: 'free', name: 'Beam angle', min: 0, max: 30, step: 0.5, def: SRC0.div,
+    title: 'Half angle of the fan, or of the one beam (0: straight)', text: v => v ? `± ${v}°` : '0° (straight)'},
+  {k: 'rayD', glob: true, roles: ['laser'], only: cfg => cfg.rays !== 1, name: 'Ray width', min: 0.5, max: 10, step: 0.5, title: 'Width of the glow of each ray in a fan', text: v => `${v} mm`},
+  {k: 'sheet', glob: true, roles: ['laser'], only: cfg => cfg.rays !== 1, name: 'Fill', min: 0, max: 1.5, step: 0.05, title: 'Brightness of the light between the rays of a fan', text: v => `${v}`},
+  {k: 'beamD', glob: true, roles: ['laser'], name: 'Beam & flare size', min: 2, max: 30, step: 1, title: 'Width of a single beam, and of the glow at the source and the mirrors', text: v => `${v} mm`},
+  {k: 'gain', glob: true, roles: ['laser'], name: 'Glow', min: 0.2, max: 2.5, step: 0.05, title: 'Brightness of all the light', text: v => `${v}`},
+  {k: 'maxLen', glob: true, roles: ['laser'], name: 'Beam length', min: 0.2, max: 5, step: 0.1, title: 'How far light that meets nothing is drawn', text: v => `${v} m`},
   {k: 'period', roles: ['reticle'], mode: 'free', name: 'Exposure', min: 0.5, max: 10, step: 0.5, def: MASK_PERIOD / 1000,
     title: 'How long each mask pattern stays (Reticle pattern on); then the next pattern goes to the next row', text: v => `${v} s per row`},
   {k: 'rows', roles: ['reticle'], mode: 'free', name: 'Rows', min: 1, max: 12, step: 1, def: MASK_ROWS,
@@ -2266,11 +2563,12 @@ for (const c of CTL) {
   } else if (c.type === 'select') {
     l.innerHTML = `<span>${c.name}</span><select>${c.opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
     c.in = l.querySelector('select');
-    c.in.addEventListener('change', () => setCfg({[c.k]: c.in.value}, true));
+    c.in.addEventListener('change', () => setCfg(c.put(c.in.value)));
   } else {
     l.innerHTML = `<span>${c.name}</span><b></b><input type="range" min="${c.min}" max="${c.max}" step="${c.step}"${c.k === 'f' ? ' list="ccTicks"' : ''}>`;
     c.in = l.querySelector('input'); c.out = l.querySelector('b');
-    c.in.addEventListener('input', () => { const v = +c.in.value; showVal(c, v); setCfg(c.put ? c.put(v) : {[c.k]: v}, true); });
+    c.in.addEventListener('input', () => { const v = +c.in.value; showVal(c, v);
+      if (c.glob) { S[c.k] = v; save('euvMirrors.settings', S); } else setCfg(c.put ? c.put(v) : {[c.k]: v}, c.k !== 'rays'); });   // rays: the panel follows (one beam or a fan)
   }
   c.el = l;
   $('ccCtl').appendChild(l);
@@ -2278,7 +2576,7 @@ for (const c of CTL) {
 function showCfg() {
   const cfg = cubeCfg(selected), g = GAME.on && GAME.lv;
   for (const c of CTL) {
-    const show = c.roles.includes(cfg.role) && (g ? c.mode !== 'free' && (!c.when || c.when(g)) : c.mode !== 'game');
+    const show = c.roles.includes(cfg.role) && (!c.only || c.only(cfg)) && (g ? c.mode !== 'free' && (!c.when || c.when(g)) : c.mode !== 'game');
     c.el.style.display = show ? '' : 'none';
     const v = ctlVal(c, selected, cfg);
     if (c.type === 'check') { c.in.checked = !!v; continue; }
@@ -2293,9 +2591,9 @@ function showCfg() {
   for (const b of $('ccRole').children) b.classList.toggle('on', b.dataset.r === cfg.role);
   $('ccSide').checked = !!cfg.oneSide;
   $('ccSideL').style.display = !g && (cfg.role === 'mirror' || cfg.role === 'reticle') ? '' : 'none';
-  $('ccTurn').style.display = cfg.role === 'none' ? 'none' : '';
+  $('ccTurn').style.display = cfg.role === 'none' || cfg.role === 'laser' ? 'none' : '';
   $('ccClear').style.display = cfg.role === 'wafer' && !(g && g.inter) ? '' : 'none';
-  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points (the middle of its fan, with the aim). Turn the tile until it matches the real holder.'
+  $('ccHint').textContent = cfg.role === 'laser' ? 'The yellow arrow shows where the source points: out of the cube\'s +X face (the one with the red dot). Mount the real holder that way.'
     : cfg.role === 'wafer' ? 'The wafer takes in the light that reaches it and keeps its imprint; the label shows how many rays land on it and how wide the spot is.'
     : cfg.role === 'camera' ? 'The yellow arrow shows where the camera looks out (its lens faces the light it takes in).'
     : cfg.role === 'screen' ? 'Shows the camera\'s picture.'
@@ -2322,6 +2620,7 @@ for (const b of $('ccRole').children) b.onclick = () => setCfg({role: b.dataset.
 $('ccTurn').onclick = () => setCfg({turn: (cubeCfg(selected).turn + 1) % 4});
 $('ccSide').onchange = () => setCfg({oneSide: $('ccSide').checked});
 $('ccDef').onclick = () => {   // this cube's sliders back to their defaults (role, turn and sides stay)
+  if (cubeCfg(selected).role === 'laser') { for (const c of CTL) if (c.glob) S[c.k] = DEFAULTS[c.k]; save('euvMirrors.settings', S); }
   if (GAME.on) { const a = GSTATE.adj[GAME.lv.id]; if (a) { delete a[selected]; save('euvMirrors.game', GSTATE); } showCfg(); return; }
   const cfg = cubeCfg(selected);
   CFG[selected] = {role: cfg.role, turn: cfg.turn, oneSide: cfg.oneSide, lock: cfg.lock}; save('euvMirrors.cubes', CFG); showCfg();
@@ -2368,13 +2667,15 @@ function frame(now) {
   // A new picture? Video: its time moved on. Photo: once, then 4x a second (settings may change).
   const stamp = source === video ? video.currentTime : Math.floor(now / 250);
   const fresh = stamp !== lastStamp || source !== lastSource || glc.width !== DW;
-  if (fresh) { detectAndTrack(now, pw, ph, DW / pw); lastStamp = stamp; }
+  if (fresh) { detectAndTrack(now, pw, ph, DW, DH); lastStamp = stamp; }
   const beams = traceBeams(now);
   gameTick(beams.R, now);
-  render(now, DW, DH, beams, fresh || source !== lastSource);
+  if (wantReport === 1) reportFrame(DW, DH);   // the camera's own picture, before anything is drawn on it
+  render(now, DW, DH, beams);
   lastSource = source;
   drawOverlay(DW, DH, now);
   if (wantShot) { wantShot = false; saveShot(DW, DH); }
+  if (wantReport === 2) sendReport(DW, DH, beams);
   recordFrame();
   fps =fps * 0.9 + 100 / Math.max(1, now - lastT); lastT = now;
   const list = [...tracks].filter(([, t]) => t.confirmed)

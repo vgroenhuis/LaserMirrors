@@ -47,8 +47,12 @@
   .hint{color:#bbb;font-size:12px;max-width:240px}
   #start select{font-size:15px}
   #start .lvpick{color:#cbb8e0;display:flex;gap:8px;align-items:center}
-  #goGame,#goFile{font-size:16px!important;padding:10px 18px!important}
-  #go{font-size:22px!important;padding:14px 32px!important;box-shadow:0 0 24px #a040ff88}
+  #goFile{font-size:16px!important;padding:10px 18px!important}
+  #start .modes{align-items:flex-start;gap:14px 18px}
+  #go,#goGame{font-size:22px!important;padding:14px 0!important;width:270px;box-shadow:0 0 24px #a040ff88}
+  #start #goGame{background:#0c8f86;color:#fff;border:1px solid #4fd6cb;border-radius:6px;box-shadow:0 0 24px #20d0c088}
+  #start .lvpick{justify-content:center;margin-top:10px}
+  #startLv{width:180px}
   /* the game: objective and status at the top left, the level's card in the middle, the close-up view at the bottom right */
   #game{position:fixed;left:8px;top:26px;max-width:min(440px,calc(100vw - 16px));background:#140a20a6;border:1px solid #7a4ac0;border-radius:10px;padding:7px 10px;display:none;color:#e9d4ff}
   #game .gh{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -127,29 +131,23 @@
   <button id="panelBtn">&#9881;<span class="t"> Settings</span> &#9662;</button>
   <button id="fsBtn" title="Fullscreen"></button>
   <button id="shot" title="Download a picture of the current scene">&#128247;<span class="t"> Save picture</span></button>
+  <button id="report" title="Something wrong? Sends the current picture with all settings and detected cubes to Vincent's server, to look into it">&#9873;<span class="t"> Report</span></button>
   <button id="rec" class="extra" title="Record a clip of up to 5 seconds (video, beam and overlay) and download it">&#9210; Record clip</button>
   <button id="homeBtn" title="Back to the start screen (free play, game, video)">&#8962;<span class="t"> Main screen</span></button>
   <button id="levelsBtn" title="The game's levels (or free play)">&#127919;<span class="t"> Levels</span></button>
   <button id="reset" class="extra" title="Forget all cubes and the table orientation">Reset</button>
-  <button id="calib" class="extra" title="Find the camera's field of view from cubes showing two side faces">Calibrate FOV</button>
+  <button id="calib" class="extra" title="Find the camera's field of view and lens distortion from a cube showing two side faces">Calibrate camera</button>
   <span id="calibMsg" class="hint" style="max-width:none"></span>
  </div>
  <div id="panel">
   <a class="home" href="https://vgroenhuis.github.io/">&larr; Vincent Groenhuis</a>
   <label title="Fit the field of view whenever a cube shows two side faces"><input id="autoFov" type="checkbox"> auto FOV</label>
-  <label>Camera FOV <input id="fov" type="range" min="35" max="110" step="1"> <span data-for="fov"></span>&deg;</label>
-  <label title="Free play: what the source sends (a source's panel can change it for that source)">Source <select id="beam"><option value="diverging">diverging fan</option><option value="straight">straight beam</option></select></label>
-  <label title="Half angle of the source's fan of rays">Divergence <input id="div" type="range" min="0" max="20" step="0.5"> <span data-for="div"></span>&deg;</label>
+  <label title="Field of view across the picture's long side (however the phone is held)">Camera FOV <input id="fov" type="range" min="35" max="130" step="1"> <span data-for="fov"></span>&deg;</label>
+  <label title="Lens distortion that is taken out of the picture: 0 for most cameras, below 0 for a wide lens whose straight lines bulge outwards. Set by Calibrate camera">Lens distortion <input id="lensK" type="range" min="-0.4" max="0.4" step="0.005"> <span data-for="lensK"></span></label>
   <label title="The share of light each mirror reflects (real EUV mirrors: about 70%); a mirror's panel can change it for that mirror">Mirror reflectivity <input id="refl" type="range" min="10" max="100" step="5"> <span data-for="refl"></span>%</label>
-  <label>Rays <input id="rays" type="range" min="1" max="41" step="2"> <span data-for="rays"></span></label>
-  <label>Ray width <input id="rayD" type="range" min="0.5" max="10" step="0.5"> <span data-for="rayD"></span> mm</label>
-  <label title="Brightness of the light between the rays">Fill <input id="sheet" type="range" min="0" max="1.5" step="0.05"> <span data-for="sheet"></span></label>
-  <label>Flare size <input id="beamD" type="range" min="2" max="30" step="1"> <span data-for="beamD"></span> mm</label>
-  <label>Glow <input id="gain" type="range" min="0.2" max="2.5" step="0.05"> <span data-for="gain"></span></label>
   <label>Darken video <input id="darken" type="range" min="0" max="85" step="1"> <span data-for="darken"></span>%</label>
   <label>Beam height <input id="beamH" type="number" step="0.1" style="width:4.5em"> mm above cube top</label>
   <label>Keep hidden cubes <input id="hold" type="number" min="0" step="1" style="width:4em"> s</label>
-  <label>Beam length <input id="maxLen" type="number" min="0.2" step="0.1" style="width:4em"> m</label>
   <label>Min margin <input id="margin" type="range" min="0" max="100" step="1"> <span data-for="margin"></span></label>
   <label>Confirm frames <input id="confirm" type="number" min="1" max="20" style="width:3em"></label>
   <label><input id="turned" type="checkbox"> side tags turned</label>
@@ -162,7 +160,7 @@
   <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
   <label title="Which camera: back or front, and the lens on that side (named once its field of view is known)">Camera <select id="camside"><option value="environment">back</option><option value="user">front</option></select> <span id="camdevL" style="display:contents"><select id="camdev"><option value="">auto</option></select></span></label>
   <button id="openFile">Open video/photo</button>
-  <span class="hint">Tap a cube to set its role, how its tile is turned, and its own settings (focal length, virtual size, beam angle...).</span>
+  <span class="hint">Tap a cube to set its role, how its tile is turned, and its own settings (focal length, virtual size; for the laser: beam, rays, angle, glow...).</span>
  </div>
 </div>
 
@@ -171,9 +169,10 @@
   <h1>EUV Mirrors AR</h1>
   <p>Like the mirrors in an EUV lithography machine. Point the camera at AprilTag cubes (tag16h5, 40&nbsp;mm): cube #0 is the light source, #1 the wafer, #2 the reticle, #3&ndash;#7 mirrors. Move them around to guide the light.</p>
   <p>The game has 15 levels: from a single bounce to the deep-EUV mirror train, interferometers, a telescope and a microscope. What each cube does depends on the level.</p>
-  <div class="btns"><button id="go">&#9654; Start free play</button></div>
-  <div class="btns"><button id="goGame">&#127919; Start game</button></div>
-  <div class="lvpick">from level <select id="startLv"></select></div>
+  <div class="btns modes">
+    <button id="go">&#9654; Start free play</button>
+    <div><button id="goGame">&#9733; Start game</button><div class="lvpick">from level <select id="startLv"></select></div></div>
+  </div>
   <div class="btns"><button id="goFile">Open video/photo</button></div>
   <div id="ver" class="hint"></div>
   <div id="err" style="color:#f88;max-width:80%"></div>
@@ -181,6 +180,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=31"></script>
+<script src="app.js?v=32"></script>
 </body>
 </html>
