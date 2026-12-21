@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v34 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v35 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -143,14 +143,14 @@ function useSource(el) {
 const LENS_CAL = load('laserMirrors.lens', {});   // camera key -> {fov, k}
 const focalPx = (w, h) => (Math.max(w, h) / 2) / Math.tan(S.fov * Math.PI / 360);
 const lensKNow = () => calib ? 0 : S.lensK;   // distortion taken out of the picture (while calibrating it is shown as it is)
-let camKey = null;
+let camKey = null, camId = null;   // the camera in use: its label and resolution, and the browser's id for it
 // A message across the top of the picture for a few seconds (the field of view in use, when the camera starts).
 let toastTimer = null;
 function toast(msg, ms) {
   const t = $('toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', ms);
 }
-function keepLens() { if (camKey) { LENS_CAL[camKey] = {fov: S.fov, k: S.lensK}; save('laserMirrors.lens', LENS_CAL); } }
+function keepLens() { if (camKey) { LENS_CAL[camKey] = {fov: S.fov, k: S.lensK, id: camId}; save('laserMirrors.lens', LENS_CAL); } }
 function setLens(fov, k, persist) {
   S.fov = Math.round(fov * 10) / 10; S.lensK = Math.round(k * 1000) / 1000;
   for (const q of ['fov', 'lensK']) { $(q).value = S[q]; document.querySelector(`[data-for="${q}"]`).textContent = S[q]; }
@@ -178,10 +178,10 @@ function lensName(d, n) {
   if (/tele/i.test(l)) return 'tele';
   if (/triple|dual/i.test(l)) return 'auto-switching';
   let fov = 0;
-  for (const k in LENS_CAL) if (l && k.startsWith(l + '@')) fov = Math.max(fov, LENS_CAL[k].fov);
+  for (const k in LENS_CAL) if ((l && k.startsWith(l + '@')) || (d.id && LENS_CAL[k].id === d.id)) fov = Math.max(fov, LENS_CAL[k].fov);
   if (fov) return `${fov > 85 ? 'wide' : fov < 45 ? 'tele' : 'standard'} (${Math.round(fov)}°)`;
   if (/^(back|front) camera$/i.test(l.trim())) return 'standard';
-  return n === 0 ? 'main' : `lens ${n + 1}`;
+  return `${n === 0 ? 'main' : `lens ${n + 1}`} (not calibrated)`;
 }
 let cams = [];
 async function listCameras(current) {
@@ -212,6 +212,7 @@ async function listCameras(current) {
   } catch (e) {}
 }
 async function startCamera() {
+  if (calib) calibCancel('Calibration stopped: another camera was chosen. Tap Calibrate camera to calibrate this one.');   // views of two lenses must not be mixed
   try {
     if (stream) stream.getTracks().forEach(t => t.stop());
     const [w, h] = S.camres.split('x').map(Number);
@@ -224,6 +225,8 @@ async function startCamera() {
     }
     const track = stream.getVideoTracks()[0], st = track.getSettings();
     camKey = `${track.label || st.deviceId || 'camera'}@${Math.max(st.width, st.height)}x${Math.min(st.width, st.height)}`;
+    camId = st.deviceId || null;
+    if (LENS_CAL[camKey] && camId && LENS_CAL[camKey].id !== camId) { LENS_CAL[camKey].id = camId; save('laserMirrors.lens', LENS_CAL); }
     if (LENS_CAL[camKey]) setLens(LENS_CAL[camKey].fov, LENS_CAL[camKey].k || 0); else setLens(DEFAULTS.fov, 0);   // another camera's lens says nothing about this one
     const lens = st.width && st.height ? ` at ${st.width}x${st.height}` : '';
     toast(LENS_CAL[camKey] ? `Camera FOV ${S.fov}° (calibrated earlier for this camera${lens})`
@@ -360,7 +363,7 @@ async function sendReport(DW, DH, beams) {
       settings, cubes: CFG, effective: Object.fromEntries([...tracks.keys()].map(id => [id, cubeCfg(id)])), lens: {fov: S.fov, k: S.lensK, saved: LENS_CAL}, calibration: lastCalib,
       camera: cameraInfo(), picture: {source: srcSize(), shown: [DW, DH], searched: [procCanvas.width, procCanvas.height], video: source === video, hdr: !!hdr},
       mode: GAME.on ? {level: GAME.li + 1, id: GAME.lv.id, phase: GAME.phase, status: $('gStatus').textContent, adjusted: GSTATE.adj[GAME.lv.id]} : 'free play',
-      selected, status: $('hud').textContent, up: U, upSeen: uSeen, tableH, layoutFrame, tracks: [...tracks].map(([id, t]) => Object.assign({id}, t)), tags: lastTags, frames: history60,
+      selected, status: $('hud').textContent, up: U, upSeen: uSeen, tableH, layoutFrame, tracks: [...tracks].map(([id, t]) => Object.assign({id}, t)), tags: lastTags, frames: history60, calibrationMessage: $('calibMsg').textContent,
       light: {main: R.main && {via: R.main.seq.map(e => e.id), end: R.main.end}, lasers: R.all.map(el), elements: R.els.map(el), wafers: [...waferStats],
         landed: R.recs.slice(0, 200).map(r => ({on: r.m.id, s: r.s, h: r.h, I: r.I, key: r.key})), segments: beams.segs.slice(0, 1500).map(g => ({A: g.A, B: g.B, a: g.a, w: g.w}))},
       device: {ua: navigator.userAgent, window: [innerWidth, innerHeight], dpr: devicePixelRatio, orientation: screen.orientation && screen.orientation.type}};
@@ -1018,21 +1021,24 @@ function lensFit(pairs, withK) {
 function calibStatus(msg) {
   $('calibMsg').textContent = msg || (calib ? `Show a cube close by with a corner towards the camera, and move it (or the phone) slowly to all parts of the picture: ${calib.pairs.length}/${calib.pairs.length < CALIB_PAIRS ? CALIB_PAIRS : CALIB_MAX + ' (not certain enough yet: closer, and near the edges too)'}` : '');
 }
+function calibCancel(msg) {
+  calib = null; api.opts(1.5, 0.0, 1, 1, 0, 1, 0);
+  $('calib').textContent = 'Calibrate camera'; $('calibMsg').className = 'hint'; calibStatus(msg);
+}
 function calibFinish(r) {
-  const pairs = calib.pairs; calib = null;
-  api.opts(1.5, 0.0, 1, 1, 0, 1, 0);
-  $('calib').textContent = 'Calibrate camera';
+  const pairs = calib.pairs; calibCancel('');
   if (r === undefined) r = lensFit(pairs, true);
   lastCalib = {pairs, fit: r, at: new Date().toISOString()};
-  const end = msg => { calibStatus(msg); toast(msg, 8000); setTimeout(() => { if (!calib) calibStatus(''); }, 12000); };
-  if (!r) { end('Too few views of two faces of a cube; nothing changed.'); return; }
-  if (r.sd > 2.5 || r.rms > 3) { end(`Calibration not reliable (${r.fov.toFixed(0)}° ± ${r.sd.toFixed(1)}°, corners ${r.rms.toFixed(1)} px off); nothing changed. Hold the cube closer and show it in all parts of the picture.`); return; }
+  const end = (msg, ok) => { $('calibMsg').className = 'hint ' + (ok ? 'good' : 'bad'); calibStatus(msg); toast(msg, ok ? 8000 : 15000); };   // the outcome stays next to the button until the next try
+  if (!r) { end(`✗ NOT calibrated: only ${pairs.length} usable views. Keep going until it stops by itself (at least ${CALIB_PAIRS} views).`); return; }
+  if (r.sd > 2.5 || r.rms > 3) { end(`✗ NOT calibrated, the result is too uncertain (${r.fov.toFixed(0)}° ± ${r.sd.toFixed(1)}°, corners ${r.rms.toFixed(1)} px off, ${pairs.length} views). ${r.rms > 3 ? 'Move more slowly, in good light.' : 'Hold the cube closer and show it in all parts of the picture.'}`); return; }
   setLens(r.fov, r.k, true); resetTracking();
-  end(`Camera calibrated: FOV ${S.fov}° ± ${r.sd.toFixed(1)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; corners fit within ${r.rms.toFixed(1)} px`);
+  end(`✓ Camera calibrated: FOV ${S.fov}° ± ${r.sd.toFixed(1)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; corners fit within ${r.rms.toFixed(1)} px`, true);
 }
 $('calib').onclick = () => {
   if (calib) { calibFinish(); return; }
   if (!source) return;
+  $('calibMsg').className = 'hint';
   calib = {pairs: [], last: 0}; $('calib').textContent = 'Finish calibration'; calibStatus();
   api.opts(1.0, 0.0, 1, 1, 0, 1, 0);   // full-resolution quads: finds the slanted second face more often (slower)
 };
@@ -2684,18 +2690,20 @@ function pullShow(dy) {
   pullEl.textContent = dy >= PULL_PX ? '\u21BB Release to refresh' : '\u2193 Pull down to refresh';
   pullEl.style.opacity = Math.min(1, dy / PULL_PX).toFixed(2);
 }
-ov.addEventListener('touchstart', e => { pull = e.touches.length === 1 ? {x: e.touches[0].clientX, y: e.touches[0].clientY, dy: 0} : null; if (!pull) pullShow(0); }, {passive: true});
-ov.addEventListener('touchmove', e => {
-  if (!pull || e.touches.length !== 1) { pull = null; pullShow(0); return; }
-  const dx = e.touches[0].clientX - pull.x; pull.dy = e.touches[0].clientY - pull.y;
-  if (Math.abs(dx) > pull.dy) { pullShow(0); return; }   // sideways, not a pull
-  pullShow(pull.dy);
-}, {passive: true});
-ov.addEventListener('touchend', () => {
-  const go = pull && pull.dy >= PULL_PX; pull = null;
-  if (go) { pullEl.textContent = '\u21BB Refreshing...'; location.reload(); } else pullShow(0);
-});
-ov.addEventListener('touchcancel', () => { pull = null; pullShow(0); });
+for (const el of [ov, $('start')]) {   // over the picture, and on the start screen
+  el.addEventListener('touchstart', e => { pull = e.touches.length === 1 && el.scrollTop <= 0 && !e.target.closest('select') ? {x: e.touches[0].clientX, y: e.touches[0].clientY, dy: 0} : null; if (!pull) pullShow(0); }, {passive: true});
+  el.addEventListener('touchmove', e => {
+    if (!pull || e.touches.length !== 1) { pull = null; pullShow(0); return; }
+    const dx = e.touches[0].clientX - pull.x; pull.dy = e.touches[0].clientY - pull.y;
+    if (Math.abs(dx) > pull.dy) { pullShow(0); return; }   // sideways, not a pull
+    pullShow(pull.dy);
+  }, {passive: true});
+  el.addEventListener('touchend', () => {
+    const go = pull && pull.dy >= PULL_PX; pull = null;
+    if (go) { pullEl.textContent = '\u21BB Refreshing...'; location.reload(); } else pullShow(0);
+  });
+  el.addEventListener('touchcancel', () => { pull = null; pullShow(0); });
+}
 
 // ---------- main loop ----------
 let lastT = performance.now(), fps = 0, lastStamp = null, lastSource = null;
