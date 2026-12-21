@@ -17,7 +17,7 @@ const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 const MIRROR_FACE = 0.0017;   // a mirror's reflecting face lies this far in front of its holder's middle (measured with a real laser, reports 0005-0012)
 
-const VERSION = 'EUV v37 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v38 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -30,8 +30,8 @@ if (!S.autoFovOff) { S.autoFov = false; S.autoFovOff = true; save('euvMirrors.se
 if (S.lensV !== 2) { S.fov = DEFAULTS.fov; S.lensK = 0; S.lensV = 2; save('euvMirrors.settings', S); }   // calibrations before v32 could be far off, and were across the picture's width: start afresh
 const SRC0 = {div: 3, rays: 15};   // a source's default: a fan of 15 rays, +-3 degrees
 // The standard set of cubes: #0 the source, #1 the wafer (where the light should end), #2 the
-// reticle (the mask: a flat mirror, reflecting on its front only), #3-#6 curved mirrors (focal
-// lengths in F_DEFAULT below); any other id is a mirror too.
+// reticle (the mask: a flat mirror, reflecting on its front only), any other id a
+// mirror, flat until its panel gives it a focal length.
 const ROLE_DEFAULT = {0: 'laser', 1: 'wafer', 2: 'reticle'};
 const defRole = id => ROLE_DEFAULT[id] || 'mirror';
 // A 40 mm disc standing upright in a slotted cradle (CAD generators, game tiles): the mirror holder
@@ -84,7 +84,7 @@ function cubeCfg0(id) {
 for (const k of Object.keys(DEFAULTS)) {
   const el = $(k); if (!el) continue;
   if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k];
-  const show = () => { const sp = document.querySelector(`[data-for="${k}"]`); if (sp) sp.textContent = el.value; };
+  const show = () => { const sp = document.querySelector(`[data-for="${k}"]`); if (sp) sp.textContent = el.type === 'range' ? S[k] : el.value; };
   show();
   el.addEventListener('input', () => {
     S[k] = el.type === 'checkbox' ? el.checked : (el.tagName === 'SELECT' ? el.value : parseFloat(el.value));
@@ -292,6 +292,21 @@ $('fsBtn').onclick = () => {
 };
 ['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, syncFs));
 $('reset').onclick = resetTracking;
+// Everything back as it came: all settings and all cubes (roles, turns, focal lengths...). What belongs to the camera
+// (which one, its resolution, the calibration) and the game's progress stay.
+$('defaults').onclick = () => {
+  if (!confirm('Put all settings and all cubes (focal lengths, roles, turns) back to their defaults? The camera calibration and your game progress are kept.')) return;
+  const keep = new Set(['fov', 'lensK', 'camdev', 'camres', 'procw']);
+  for (const k of Object.keys(DEFAULTS)) if (!keep.has(k)) S[k] = DEFAULTS[k];
+  for (const k of Object.keys(CFG)) if (k !== '_v') delete CFG[k];
+  save('euvMirrors.settings', S); save('euvMirrors.cubes', CFG);
+  for (const k of Object.keys(DEFAULTS)) {
+    const el = $(k), sp = document.querySelector(`[data-for="${k}"]`); if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k];
+    if (sp) sp.textContent = S[k];
+  }
+  hideCfg(); toast('All settings and cubes are back to their defaults', 4000);
+};
 
 // ---------- screenshot: the video with beams and overlay, as shown, downloaded as a JPEG ----------
 // Taken right after drawing in the same frame (the WebGL picture is gone once it is on screen).
@@ -1345,7 +1360,6 @@ $('calCancel').onclick = () => { if (calib) calibCancel('Calibration cancelled; 
 // a grating (cfg.lpmm) sends a ray's first diffraction order (the one bent towards the normal) on, its zeroth order as a weaker branch.
 // The reticle is flat; the wafer absorbs what reaches it (its spot is measured, see waferStats); a camera
 // records the direction of what reaches it (its picture, see camImage).
-const F_DEFAULT = {3: -100, 4: -50, 5: 50, 6: 100};
 let waferStats = new Map();   // wafer id -> {n: rays on it, total: rays sent, w: spot width (mm), p: light on it, open: rays not blocked by the mask, inT: light inside the target, score (%)}
 // The wafer's target: a band TARGET0 mm wide (the panel can change it) in the middle of its face. Score: the share of
 // the light the mask lets through that lands inside it (lossy mirrors cost score); the best so far is kept.
@@ -1370,7 +1384,7 @@ function maskPattern(n, open) {     // each ray passes with odds open; at least 
   if (n === 1) b = [false];
   return b;
 }
-const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : GAME.on ? 0 : (F_DEFAULT[id] !== undefined ? F_DEFAULT[id] : 100);
+const focal = (id, cfg) => cfg.f !== undefined ? cfg.f : 0;   // flat, unless its panel (kept in CFG) or the level gives it a focal length
 const fLabel = f => f === 0 ? 'flat' : f > 0 ? `f ${Math.round(f)}` : `f −${Math.round(-f)}`;
 // A disc's mirror: its radius of curvature R (m, 0 flat), focal length f (m; a lens or ideal mirror) and the half
 // width hw over which it takes light. hw is the real disc's (20 mm) unless the panel or the level gives it a larger

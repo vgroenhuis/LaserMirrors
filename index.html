@@ -178,6 +178,7 @@
   <label>Resolution <select id="camres"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select></label>
   <label>Process width <select id="procw"><option>480</option><option>640</option><option>800</option><option>960</option><option>1280</option></select></label>
   <label title="Which camera: back or front, and the lens on that side (named once its field of view is known)">Camera <select id="camside"><option value="environment">back</option><option value="user">front</option></select> <span id="camdevL" style="display:contents"><select id="camdev"><option value="">auto</option></select></span></label>
+  <button id="defaults" title="All settings and all cubes (focal lengths, roles, turns) back to how they came; the camera calibration and game progress stay">Default settings</button>
   <button id="openFile">Open video/photo</button>
   <span class="hint">Tap a cube to set its role, how its tile is turned, and its own settings (focal length, virtual size; for the laser: beam, rays, angle, glow...).</span>
  </div>
@@ -199,6 +200,6 @@
 <input type="file" id="file" accept="video/*,image/*" style="display:none">
 
 <script src="apriltag_wasm.js"></script>
-<script src="app.js?v=37"></script>
+<script src="app.js?v=38"></script>
 </body>
 </html>
