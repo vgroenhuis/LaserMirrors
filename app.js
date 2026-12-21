@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v33 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v34 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -1206,6 +1206,7 @@ function traceBeams(now) {
     if (!(t > 1e-4)) return null;
     const q = add(Pp, mul(d, t)), r = sub(q, m.p), s = dot(r, m.T), h = dot(r, m.Zs);
     if ((m.kind === 'wall' || !v3) ? Math.abs(s) > m.hw : s * s + h * h > m.hw * m.hw) return null;
+    if (m.cfg.passBack && dot(d, m.N) > 0 && Math.abs(s) > R_MIRROR) return null;   // from behind, only the real disc is in the way, not its virtual rim
     return {t, q, r, s, h};
   };
   // An ideal thin lens of focal length m.f (m). Its axis runs along the beam: from the centre of the element (or
@@ -1740,9 +1741,9 @@ const LEVELS = [
       const n = best.seq.length, who = [...new Set(best.seq.map(e => '#' + e.id))].join(' and ');
       return {ok: n >= 4, score: n, msg: `${n} bounce${n === 1 ? '' : 's'}${who ? ' between ' + who : ''}, then the wafer${n < 4 ? ' (4 needed)' : ''}`};
     }},
-  {id: 'twice', name: 'Twice around', src: {type: 'straight'}, def: mir(0, 120), cubes: {2: mir(0, 120)}, hold: 1,
+  {id: 'twice', name: 'Twice around', src: {type: 'straight'}, def: mir(0, 60, {passBack: true}), cubes: {2: mir(0, 60, {passBack: true})}, hold: 1,
     goal: 'Mirror A → B → C → A → B → C, then the wafer.',
-    intro: '<p>Send the beam around a triangle of three mirrors <b>twice</b>: from mirror A to B to C, back to A, to B and C again, and only then to the wafer.</p><p>The mirrors act 120 mm wide here, and a mirror\'s panel has a <i>tilt trim</i>.</p>',
+    intro: '<p>Send the beam around a triangle of three mirrors <b>twice</b>: from mirror A to B to C, back to A, to B and C again, and only then to the wafer.</p><p>The mirrors act 60 mm wide here (the dashed line). From behind, the beam passes through the outer 10 mm on either side: only the real 40 mm disc blocks it. A mirror\'s panel has a <i>tilt trim</i>.</p>',
     tip: 'after one round the beam comes back parallel but shifted: let the wafer catch it just past the edge of mirror A.',
     check: R => {
       for (const r of onWafer(R)) {
