@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v35 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v36 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -140,7 +140,8 @@ function useSource(el) {
 // The lens (field of view across the picture's long side, so it holds however the phone is turned, and
 // distortion lensK) is kept per camera and resolution: a phone's lenses differ a lot (main about 65
 // degrees, ultra-wide over 100), and the browser may pick either one.
-const LENS_CAL = load('laserMirrors.lens', {});   // camera key -> {fov, k}
+const LENS_CAL = load('laserMirrors.lens', {});   // camera key -> {fov, k, id, m: 2 (calibrated on a whole scene)}
+for (const k of Object.keys(LENS_CAL)) if (LENS_CAL[k].m !== 2) delete LENS_CAL[k];   // up to v35 from one cube: up to 10 degrees off
 const focalPx = (w, h) => (Math.max(w, h) / 2) / Math.tan(S.fov * Math.PI / 360);
 const lensKNow = () => calib ? 0 : S.lensK;   // distortion taken out of the picture (while calibrating it is shown as it is)
 let camKey = null, camId = null;   // the camera in use: its label and resolution, and the browser's id for it
@@ -150,7 +151,7 @@ function toast(msg, ms) {
   const t = $('toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', ms);
 }
-function keepLens() { if (camKey) { LENS_CAL[camKey] = {fov: S.fov, k: S.lensK, id: camId}; save('laserMirrors.lens', LENS_CAL); } }
+function keepLens() { if (camKey) { LENS_CAL[camKey] = {fov: S.fov, k: S.lensK, id: camId, m: 2}; save('laserMirrors.lens', LENS_CAL); } }
 function setLens(fov, k, persist) {
   S.fov = Math.round(fov * 10) / 10; S.lensK = Math.round(k * 1000) / 1000;
   for (const q of ['fov', 'lensK']) { $(q).value = S[q]; document.querySelector(`[data-for="${q}"]`).textContent = S[q]; }
@@ -363,7 +364,7 @@ async function sendReport(DW, DH, beams) {
       settings, cubes: CFG, effective: Object.fromEntries([...tracks.keys()].map(id => [id, cubeCfg(id)])), lens: {fov: S.fov, k: S.lensK, saved: LENS_CAL}, calibration: lastCalib,
       camera: cameraInfo(), picture: {source: srcSize(), shown: [DW, DH], searched: [procCanvas.width, procCanvas.height], video: source === video, hdr: !!hdr},
       mode: GAME.on ? {level: GAME.li + 1, id: GAME.lv.id, phase: GAME.phase, status: $('gStatus').textContent, adjusted: GSTATE.adj[GAME.lv.id]} : 'free play',
-      selected, status: $('hud').textContent, up: U, upSeen: uSeen, tableH, layoutFrame, tracks: [...tracks].map(([id, t]) => Object.assign({id}, t)), tags: lastTags, frames: history60, calibrationMessage: $('calibMsg').textContent,
+      selected, status: $('hud').textContent, up: U, upSeen: uSeen, tableH, layoutFrame, tracks: [...tracks].map(([id, t]) => Object.assign({id}, t)), tags: lastTags, frames: history60.map(o => Object.assign({}, o)), calibrationMessage: $('calibMsg').textContent,
       light: {main: R.main && {via: R.main.seq.map(e => e.id), end: R.main.end}, lasers: R.all.map(el), elements: R.els.map(el), wafers: [...waferStats],
         landed: R.recs.slice(0, 200).map(r => ({on: r.m.id, s: r.s, h: r.h, I: r.I, key: r.key})), segments: beams.segs.slice(0, 1500).map(g => ({A: g.A, B: g.B, a: g.a, w: g.w}))},
       device: {ua: navigator.userAgent, window: [innerWidth, innerHeight], dpr: devicePixelRatio, orientation: screen.orientation && screen.orientation.type}};
@@ -439,10 +440,11 @@ const UP0 = norm([0, -0.77, -0.64]);   // camera looking down at the table about
 let U = UP0.slice(), uSeen = false, upTime = -1e9;   // upTime: when U was last found from tags
 // The table plane: dot(U, p) = tableH for points on it (camera at the origin). Found in every frame (see refineTable).
 let tableH = null;
-let layoutFrame = null;   // the last camera -> world fit of the layout (see detectAndTrack)
+let poor = 0;   // frames in a row whose layout did not fit
+let layoutFrame = null, camNow = null;   // the camera's place on the table: {R, t, at (time)} (see fitCamera)
 const tracks = new Map();   // id -> {c, X, n (frames seen in a row), confirmed, lastSeen, seenNow}
 let lastTags = [];          // for drawing: [{id, corners (display px), face, ok}]
-function resetTracking() { tracks.clear(); imprints.clear(); bestScore.clear(); if (GAME.on) { GAME.okSince = null; GAME.best = null; } U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; selected = null; hideCfg(); }
+function resetTracking() { tracks.clear(); imprints.clear(); bestScore.clear(); if (GAME.on) { GAME.okSince = null; GAME.best = null; } U = UP0.slice(); uSeen = false; tableH = null; layoutFrame = null; camNow = null; selected = null; hideCfg(); }
 
 // One tag sighting -> the cube's centre and +X axis, or null. The tag frame (AprilTag): x right,
 // y down, z into the tag; R[j] is axis j in camera coordinates.
@@ -590,6 +592,121 @@ function upSign(Ra, Rb, v) {
   return p === n ? 0 : p ? 1 : -1;
 }
 
+// ---------- the camera's place, from all tag corners at once ----------
+// World frame: z up, the cubes' centres at z = 0 on the table. cam = {R: the world's axes in camera coordinates, t: its origin}.
+// Every cube kept has a place P = [x, y], heading th and height z in it (z = 0 on the table; a cube held up has its own).
+const FACE_TAGS = [false, true].map(turned => [0, 1, 2, 3].map(k => faceTag(k, turned)));
+const toCam = (q, w) => add(q.t, add(mul(q.R[0], w[0]), add(mul(q.R[1], w[1]), mul(q.R[2], w[2]))));
+const toWorld = (q, p) => { const d = sub(p, q.t); return q.R.map(a => dot(a, d)); };
+const cubeCorners = (tr, k) => { const c = Math.cos(tr.th), s = Math.sin(tr.th);
+  return FACE_TAGS[S.turned ? 1 : 0][k].pts.map(p => [tr.P[0] + c * p[0] - s * p[1], tr.P[1] + s * p[0] + c * p[1], (tr.z || 0) + p[2]]); };
+// Residuals of world points w seen at o (pixels from the picture's middle), and the rows of their derivatives for motions dP (camera coordinates).
+function pixelRow(P, o, f) { const z = Math.max(P[2], 0.02); return [f * P[0] / z - o[0], f * P[1] / z - o[1]]; }
+const pixelJac = (P, dP, f) => { const z = Math.max(P[2], 0.02); return [f * (dP[0] - P[0] / z * dP[2]) / z, f * (dP[1] - P[1] / z * dP[2]) / z]; };
+const HUBER = 1.5;   // px: corners further off than this pull less (a corner dragged off its tag)
+function normalEq(list, n, f) {   // list: [P, o, [dP per unknown]]
+  const H = Array.from({length: n}, () => new Array(n).fill(0)), g = new Array(n).fill(0);
+  let cost = 0;
+  for (const [P, o, D] of list) {
+    const e = pixelRow(P, o, f), a = Math.hypot(e[0], e[1]), w = a > HUBER ? HUBER / a : 1, J = D.map(d => pixelJac(P, d, f));
+    cost += a > HUBER ? HUBER * (2 * a - HUBER) : a * a;
+    for (let i = 0; i < n; i++) { g[i] += w * (J[i][0] * e[0] + J[i][1] * e[1]); for (let j = 0; j <= i; j++) H[i][j] += w * (J[i][0] * J[j][0] + J[i][1] * J[j][1]); }
+  }
+  for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) H[j][i] = H[i][j];
+  return {H, g, cost};
+}
+const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+function fitCamera(pts, q, f, iters = 12) {   // pts: [[world point, pixel]]
+  const eq = q => normalEq(pts.map(([w, o]) => { const P = toCam(q, w), a = sub(P, q.t); return [P, o, [...AXES.map(e => cross(e, a)), ...AXES]]; }), 6, f);
+  let E = eq(q), lam = 1e-4;
+  for (let i = 0; i < iters; i++) {
+    const d = solve(E.H.map((row, a) => row.map((x, b) => a === b ? x * (1 + lam) + 1e-9 : x)), E.g.map(x => -x));
+    if (!d) break;
+    const q1 = poseStep(q, d), E1 = eq(q1);
+    if (E1.cost < E.cost) { const small = E.cost - E1.cost < 1e-4 * E.cost; q = q1; E = E1; lam = Math.max(1e-7, lam / 10); if (small) break; }
+    else { lam *= 10; if (lam > 1e3) break; }
+  }
+  return {R: q.R, t: q.t, cost: E.cost};
+}
+// One cube's place, heading (and height, if free) from its corners in this frame, the camera known. tr.info says how
+// well its place is known from the frames before (fading over about 25 frames), so a far or slanted view of it
+// moves it little. fresh: from this frame alone.
+const KEEP = 0.96;
+function fitCube(tr, tags, cam, f, free, fresh) {
+  const n = free ? 4 : 3;
+  for (let i = 0; i < (fresh ? 10 : 1); i++) {
+    const c = toCam(cam, [...tr.P, tr.z || 0]);
+    const {H, g} = normalEq(tags.flatMap(({k, px}) => cubeCorners(tr, k).map((w, j) => { const P = toCam(cam, w); return [P, px[j], [cam.R[0], cam.R[1], cross(cam.R[2], sub(P, c)), cam.R[2]].slice(0, n)]; })), n, f);
+    const L = !fresh && tr.info && tr.info.length === n ? tr.info.map((row, a) => row.map((x, b) => KEEP * x + H[a][b])) : H;
+    const d = solve(L.map((row, a) => row.map((x, b) => a === b ? x * 1.0001 + 1e-6 : x)), g.map(x => -x));
+    tr.info = L;
+    if (!d) return;
+    const lim = Math.min(1, 0.05 / Math.max(1e-9, Math.hypot(d[0], d[1], d[3] || 0)), 0.3 / Math.max(1e-9, Math.abs(d[2])));
+    tr.P = [tr.P[0] + lim * d[0], tr.P[1] + lim * d[1]]; tr.th += lim * d[2]; tr.z = free ? (tr.z || 0) + lim * d[3] : 0;
+  }
+}
+const misfit = (tr, tags, cam, f) => {   // rms distance (pixels) of its corners from where they are seen
+  let e = 0, n = 0;
+  for (const {k, px} of tags) cubeCorners(tr, k).forEach((w, j) => { const [a, b] = pixelRow(toCam(cam, w), px[j], f); e += a * a + b * b; n++; });
+  return Math.sqrt(e / n);
+};
+
+const sizeOf = tags => Math.max(...tags.map(({px}) => Math.hypot(px[0][0] - px[2][0], px[0][1] - px[2][1]) / 1.41));
+const limit = (tr, tags) => Math.max(2.5, 0.05 * sizeOf(tags), 1.7 * Math.min(4, tr.fit0 || 0));   // pixels a standing cube may be off
+// The camera's place from these cubes ([{tr, tags}]): starting at the last frame's (from), or else at the tags' own poses (rough).
+// Cubes that were moved must not drag it along: what does not fit is left out, the worst first. Returns {cam, used, bad: the worst misfit (1: just allowed)}.
+function placeCamera(known, from, rough, f) {
+  const place = list => {
+    const pts = list.flatMap(({tr, tags}) => tags.flatMap(({k, px}) => cubeCorners(tr, k).map((w, j) => [w, px[j]])));
+    const rms = c => Math.sqrt(c.cost / pts.length), a = from && fitCamera(pts, from, f);
+    if (a && (rms(a) < 1.5 || !rough)) return a;
+    const b = fitCamera(pts, rough, f);
+    return a && a.cost < b.cost ? a : b;
+  };
+  const off = (list, c) => list.map(o => misfit(o.tr, o.tags, c, f) / limit(o.tr, o.tags));
+  let list = known, cam = place(list), bad = Math.max(...off(list, cam));
+  while (list.length > 1 && bad > 1) {
+    let best = null;
+    for (let i = 0; i < list.length; i++) {
+      const rest = list.filter((_, j) => j !== i), c = place(rest), b = Math.max(...off(rest, c));
+      // of two choices that fit, the one where the camera moved least since the last frame
+      const e = b + (from ? 5 * len(sub(toWorld(c, [0, 0, 0]), toWorld(from, [0, 0, 0]))) + 2 * len(sub(c.R[0], from.R[0])) : 0);
+      if (!best || e < best.e) best = {e, c, rest, b};
+    }
+    cam = best.c; list = best.rest; bad = best.b;
+  }
+  return {cam, used: list, bad};
+}
+// Finds the known cubes again in this frame: {cam, fits: Map tag -> face}, or null when they do not fit. A tag's face shows in its
+// shape: seen from the last place, the corners of the four faces' tags come in a different order.
+function lockOn(dets, last, f, pxOf) {
+  const known = new Map(), face = new Map();
+  for (const d of dets) {
+    const tr = tracks.get(d.id);
+    if (!tr || !tr.P || !tr.confirmed) continue;
+    const px = pxOf(d), mid = q => [0, 1].map(i => (q[0][i] + q[1][i] + q[2][i] + q[3][i]) / 4), m = mid(px);
+    let best = null;
+    for (let k = 0; k < 4; k++) {
+      const q = cubeCorners(tr, k).map(w => { const P = toCam(last, w); return [f * P[0] / Math.max(P[2], 0.02), f * P[1] / Math.max(P[2], 0.02)]; }), n = mid(q);
+      const turnsRight = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (turnsRight(q[0], q[1], q[2]) * turnsRight(px[0], px[1], px[2]) <= 0) continue;   // seen from behind
+      const e = q.reduce((t, a, i) => t + (a[0] - n[0] - px[i][0] + m[0]) ** 2 + (a[1] - n[1] - px[i][1] + m[1]) ** 2, 0);
+      if (!best || e < best.e) best = {k, e};
+    }
+    if (!best || Math.sqrt(best.e / 4) > 0.35 * sizeOf([{px}])) continue;
+    face.set(d, best.k);
+    if (!known.has(d.id)) known.set(d.id, {tr, tags: []});
+    known.get(d.id).tags.push({k: best.k, px});
+  }
+  if (!known.size) return null;
+  const r = placeCamera([...known.values()], last, null, f);
+  // too little is left: a camera that jumped, or a wrong layout. One cube moved out of two is fine.
+  if (r.bad > 1 || r.used.length < known.size / 2) return null;
+  const fits = new Map();
+  for (const [d, k] of face) { const o = known.get(d.id), tags = [{k, px: pxOf(d)}]; if (misfit(o.tr, tags, r.cam, f) <= limit(o.tr, tags)) fits.set(d, k); }
+  return fits.size ? {cam: r.cam, fits} : null;
+}
+
 function detectAndTrack(now, pw, ph, DW, DH) {
   const sx = DW / pw;
   const pctx = procCanvas.getContext('2d', {willReadFrequently: true});
@@ -617,11 +734,14 @@ function detectAndTrack(now, pw, ph, DW, DH) {
       Math.min(...sides) / Math.max(...sides) > 0.3 && d.pose && d.pose.t[2] > 0 &&
       squareMisfit(d, f, pw / 2, ph / 2) < 0.04;   // good tags: under 0.02 (a pixel or two)
   };
+  // The cubes known from the frames before come first: their corners, from the camera's last place, say which face each tag
+  // is on and give the camera's place now. Only without that (the start, a lost view) is all found from single tags' poses.
+  const cam = {f, cx: pw / 2, cy: ph / 2}, cand = dets.filter(okTag), last = camNow && now - camNow.at < 500 ? camNow : null;
+  const pxOf = d => d.corners.map(p => [p.x - pw / 2, p.y - ph / 2]);
+  const lock = last && lockOn(dets.filter(d => d.id <= 29 && d.margin >= S.margin), last, f, pxOf);
   // Up, straight from this frame: a cube showing two side faces has its vertical edge along the
   // cross product of their normals. This needs no earlier estimate, so a wrong one (e.g. after a
   // frame with one face-on tag, which reads the same turned 90 degrees) cannot lock in.
-  const cam = {f, cx: pw / 2, cy: ph / 2};
-  const cand = dets.filter(okTag);
   const upFrom = list => {
     const normals = new Map();
     for (const d of list) {
@@ -643,8 +763,8 @@ function detectAndTrack(now, pw, ph, DW, DH) {
     }
     return len(up) > 0.5 ? norm(up) : null;
   };
-  const up2 = upFrom(cand);
-  if (up2) U = up2;
+  const up2 = lock ? null : upFrom(cand);
+  if (lock) U = lock.cam.R[2]; else if (up2) U = up2;
   const sight = d => { const tr = tracks.get(d.id); return cubeFromTag(d, tr && tr.X, cam); };
   // A tag with a corner off (its white border lost in a shadow, merged with something dark next
   // to it) still decodes, but its pose tilts: the cube it gives leans 30-50 degrees, and can be read
@@ -653,8 +773,8 @@ function detectAndTrack(now, pw, ph, DW, DH) {
   // again without it. Good tags stay within about 12 degrees, even on a distorted ultra-wide picture.
   const COS20 = Math.cos(20 * Math.PI / 180);
   let sights = cand.map(d => ({d, c: sight(d)})).filter(x => x.c);
-  let ref = null;
-  if (sights.length >= 2) {   // the sighting that agrees with most others, and the mean of those
+  let ref = lock ? U : null;
+  if (!lock && sights.length >= 2) {   // the sighting that agrees with most others, and the mean of those
     let bestN = 0, group = null;
     for (const a of sights) { const g = sights.filter(b => dot(a.c.Z, b.c.Z) > COS20); if (g.length > bestN) { bestN = g.length; group = g; } }
     if (bestN >= 2) ref = norm(group.reduce((z, x) => add(z, x.c.Z), [0, 0, 0]));
@@ -663,21 +783,26 @@ function detectAndTrack(now, pw, ph, DW, DH) {
   if (ref) {
     const bad = new Set(sights.filter(x => dot(x.c.Z, ref) <= COS20).map(x => x.d));
     if (bad.size) {
-      U = upFrom(cand.filter(d => !bad.has(d))) || ref;
+      U = lock ? ref : upFrom(cand.filter(d => !bad.has(d))) || ref;
       sights = cand.filter(d => !bad.has(d)).map(d => ({d, c: sight(d)})).filter(x => x.c && dot(x.c.Z, U) > COS20);
     }
   }
   const good = new Map(sights.map(x => [x.d, x.c]));
+  if (lock) for (const [d, k] of lock.fits) {   // a tag that lies where its cube was expected counts, whatever its own pose says
+    const tr = tracks.get(d.id);
+    good.set(d, {face: k, c: toCam(lock.cam, [...tr.P, tr.z || 0]), X: add(mul(lock.cam.R[0], Math.cos(tr.th)), mul(lock.cam.R[1], Math.sin(tr.th))), Z: U, w: 1});
+  }
   for (const d of dets) {
     const cube = good.get(d) || null;
     if (cube) {
       if (!obs.has(d.id)) obs.set(d.id, []);
+      cube.px = pxOf(d);
       obs.get(d.id).push(cube);
     }
     lastTags.push({id: d.id, corners: d.corners.map(p => [p.x * sx, p.y * sx]), face: cube ? cube.face : -1, ok: !!cube});
   }
   const goodDets = dets.filter(d => d.id <= 29 && d.margin >= S.margin);
-  if (calib) calibCollect(goodDets, pw, ph, now); else autoFovCollect(goodDets, pw, ph, now);
+  if (!calib) autoFovCollect(goodDets, pw, ph, now);
 
   const seen = [];   // [id, raw centre, X sum, weight, up-axis sum]
   for (const [id, list] of obs) {
@@ -685,19 +810,16 @@ function detectAndTrack(now, pw, ph, DW, DH) {
     for (const o of list) { W += o.w; c = add(c, mul(o.c, o.w)); X = add(X, mul(o.X, o.w)); Z = add(Z, mul(o.Z, o.w)); }
     seen.push([id, mul(c, 1 / W), X, W, Z]);
   }
-  refineTable(seen);
+  if (lock) tableH = dot(U, lock.cam.t) - HALF; else refineTable(seen);
   if (seen.length) upTime = now;
 
   // The layout. A hand-held camera moves all the time, so a cube's place in camera coordinates says
-  // little from one frame to the next; but the cubes stand still on the table, so their places
-  // relative to each other do. Each cube's place (x, y) and heading are kept in a table-fixed frame
-  // ("world", 2D in the table plane). Every frame the camera's place in it is fitted from the
-  // cubes in view (their centres and headings, each counted by how well it is known), each cube's
-  // measurement is turned into world coordinates and averaged into its kept pose, and the cubes
-  // are drawn from the kept poses. Single tag poses jitter by millimetres and degrees, which turns
-  // a beam visibly; averaged over frames it holds still. A cube that has really been moved shows a
-  // large difference several frames in a row and is then placed afresh. Hidden cubes keep their
-  // world pose and so stay put relative to the cubes in view.
+  // little from one frame to the next; but the cubes stand still on the table. Their places and headings are kept
+  // in a table-fixed frame. In every frame the camera is placed by one fit to all the tag corners in view (see
+  // fitCamera): table tilt, position and turn together, so nothing depends on a single tag's shaky pose. Then each
+  // cube's kept place is refined a little by its own corners. The steps from here to F give that fit its start, from the
+  // tags' own poses. A cube that was moved does not fit for several frames in a row and is placed afresh. Hidden
+  // cubes stay put relative to the cubes in view.
   for (const tr of tracks.values()) { tr.seenNow = false; }
   const E1 = horiz(Math.abs(U[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], U), E2 = cross(U, E1);
   const to2 = v => [dot(v, E1), dot(v, E2)];
@@ -707,7 +829,7 @@ function detectAndTrack(now, pw, ph, DW, DH) {
     let tr = tracks.get(id);
     if (!tr) { tr = {c, X, n: 0, confirmed: false, mv: 0}; tracks.set(id, tr); }
     const X2 = to2(X);
-    meas.push([id, tr, to2(c), Math.atan2(X2[1], X2[0]), dot(c, U), heightSigma(c) ** -2]);
+    meas.push([id, tr, to2(c), Math.atan2(X2[1], X2[0]), dot(c, U), heightSigma(c) ** -2, c, X]);
     tr.n++; tr.lastSeen = now; tr.seenNow = true;
     if (tr.n >= S.confirm) tr.confirmed = true;
   }
@@ -741,26 +863,40 @@ function detectAndTrack(now, pw, ph, DW, DH) {
     const fits = anchors.filter(m => { const [dp, da] = off(F, m); return dp < POS_TOL && da < ANG_TOL; });
     if (fits.length && fits.length < anchors.length) { anchors = fits; F = fitFrame(fits); }
   }
-  if (!F) F = layoutFrame || {phi: 0, co: 1, si: 0, T: [0, 0]};   // nothing to go by: as in the last frame
-  layoutFrame = F;
-  const ALPHA = 0.15;   // averaging of a still cube's pose (about 7 frames)
-  for (const m of meas) {
-    const tr = m[1], Pm = toW(F, m[2]), thm = m[3] + F.phi;
-    if (!tr.P) { tr.P = Pm; tr.th = thm; tr.mv = 0; }
-    else {
-      const [dp, da] = off(F, m);
-      if (dp > POS_TOL || da > ANG_TOL) {
-        if (++tr.mv >= 3) { tr.P = Pm; tr.th = thm; tr.mv = 0; }   // moved: start again from here
-      } else {
-        tr.mv = 0;
-        tr.P = [tr.P[0] + ALPHA * (Pm[0] - tr.P[0]), tr.P[1] + ALPHA * (Pm[1] - tr.P[1])];
-        tr.th += ALPHA * angDiff(thm - tr.th);
-      }
+  const f0 = F || {phi: 0, co: 1, si: 0, T: [0, 0]}, o0 = fromW(f0, [0, 0]), hT = tableH !== null ? tableH + HALF : 0;
+  const rough = {R: [sub(mul(E1, f0.co), mul(E2, f0.si)), add(mul(E1, f0.si), mul(E2, f0.co)), U], t: add(add(mul(E1, o0[0]), mul(E2, o0[1])), mul(U, hT))};
+  const tagsOf = id => obs.get(id).map(o => ({k: o.face, px: o.px}));
+  const from = lock ? lock.cam : last;
+  if (meas.length) {
+    const known = meas.filter(m => m[1].P && (m[1].confirmed || !anchors.length)).map(m => ({tr: m[1], tags: tagsOf(m[0])}));
+    const cam3 = known.length ? placeCamera(known, from, rough, f).cam : from || rough;
+    camNow = {R: cam3.R, t: cam3.t, at: now};
+    for (const m of meas) {
+      const tr = m[1], tags = tr.tagsNow = tagsOf(m[0]);
+      const afresh = () => {
+        const w = toWorld(camNow, m[6]), x = camNow.R.map(a => dot(a, m[7]));
+        tr.P = [w[0], w[1]]; tr.th = Math.atan2(x[1], x[0]); tr.z = 0; tr.info = null; tr.mv = 0;
+        if (S.flat) { fitCube(tr, tags, camNow, f, false, true); tr.fit0 = misfit(tr, tags, camNow, f); }
+        {   // held up, not on the table? then its height is its own
+          const flat = {P: tr.P, th: tr.th, info: tr.info, fit0: tr.fit0};
+          tr.P = [w[0], w[1]]; tr.th = Math.atan2(x[1], x[0]); tr.z = w[2]; fitCube(tr, tags, camNow, f, true, true); tr.fit0 = misfit(tr, tags, camNow, f);
+          if (S.flat && (tr.fit0 > 0.6 * flat.fit0 || flat.fit0 < 1 || Math.abs(tr.z) < 0.015)) { Object.assign(tr, flat); tr.z = 0; }
+        }
+      };
+      if (!tr.P) afresh();
+      else if (misfit(tr, tags, camNow, f) > limit(tr, tags)) { tr.mv = (tr.mv || 0) + 1; if (tr.mv >= 3) afresh(); }   // moved: start again from here
+      else { tr.mv = 0; fitCube(tr, tags, camNow, f, !!tr.z || !S.flat, false); }
     }
-    tr.h = m[4];
+    // A layout that does not fit (a start on a tag whose pose was wrong) is not kept but tried again in the next frame;
+    // if it never fits (a wrong field of view), it is taken as it is after a while.
+    const worst = Math.max(...meas.map(m => m[1].P ? misfit(m[1], m[1].tagsNow, camNow, f) : 0));
+    poor = !lock && worst > 3 ? poor + 1 : 0;
+    U = camNow.R[2]; tableH = dot(U, camNow.t) - HALF; uSeen = true;
+    if (poor && poor % 15) { for (const tr of tracks.values()) if (tr.seenNow) { tr.P = null; tr.info = null; } camNow = null; uSeen = false; }
   }
+  layoutFrame = camNow;
+  if (calib && calib.want) calibView(goodDets, pw, ph);
   // Every cube, seen or hidden, is drawn from its kept world pose.
-  const hTable = tableH !== null && S.flat ? tableH + HALF : null;
   cam.w = pw; cam.h = ph;
   const anyTags = meas.length > 0;
   // a cube whose id is read but whose tags were all rejected (a misread corner) is still there
@@ -770,11 +906,9 @@ function detectAndTrack(now, pw, ph, DW, DH) {
       tr.n = 0;
       if (!tr.confirmed || (now - tr.lastSeen > S.hold * 1000 && !cubeCfg(id).lock)) { tracks.delete(id); continue; }   // a locked cube is kept however long it is hidden
     }
-    if (tr.P) {
-      const p = fromW(F, tr.P), a = tr.th - F.phi;
-      const h = tr.seenNow ? tr.h : hTable !== null ? hTable : dot(tr.c, U);
-      tr.c = add(add(mul(E1, p[0]), mul(E2, p[1])), mul(U, h));
-      tr.X = add(mul(E1, Math.cos(a)), mul(E2, Math.sin(a)));
+    if (tr.P && camNow) {
+      tr.c = toCam(camNow, [...tr.P, tr.z || 0]);
+      tr.X = add(mul(camNow.R[0], Math.cos(tr.th)), mul(camNow.R[1], Math.sin(tr.th)));
     } else { tr.X = horiz(tr.X, U); }
     if (tr.seenNow) { tr.expectSince = null; continue; }
     // a hidden cube where another cube is now seen cannot still be there
@@ -829,14 +963,14 @@ function tagShouldShow(tr, id, cam) {
 // was solved by itself and their angle compared with 90 degrees: with a pixel of noise that is pulled far to
 // the wide side, up to 120 degrees for a 65 degree lens.) The fit also tells how sure it is; if that is
 // too poor, nothing is changed.
-let calib = null;   // {pairs: [{a, b (corner lists), cx, cy, w}], last, until}
-const CALIB_PAIRS = 40, CALIB_MAX = 100, CALIB_SURE = 1;   // views to start fitting at and to give up at; wanted uncertainty (degrees)
+let calib = null;   // {shots: [{tags: [{id, px}]}], fit, want, fov0}
+const CALIB_SURE = 1;   // wanted uncertainty (degrees)
 // Automatic: the same pairs are gathered all the time (a cube showing two side faces is common), and
 // every 10 new ones the best FOV is fitted again; it is taken when it fits clearly better than
 // the current one, and kept for this camera.
 const autoFov = {pairs: [], last: 0, newPairs: 0};
 function autoFovCollect(dets, pw, ph, now) {
-  if (calib || !S.autoFov) return;
+  if (calib || !S.autoFov || LENS_CAL[camKey]) return;   // a calibration knows better
   const n = autoFov.pairs.length;
   collectPairs(autoFov, dets, pw, ph, now, 300);
   autoFov.newPairs += autoFov.pairs.length - n;
@@ -848,16 +982,6 @@ function autoFovCollect(dets, pw, ph, now) {
     setLens(r.fov, S.lensK, true);
     calibStatus(`Field of view adjusted to ${S.fov}° for this camera`); toast(`Camera FOV fitted: ${S.fov}° (saved for this camera)`, 5000);
     setTimeout(() => { if (!calib) calibStatus(''); }, 6000);
-  }
-}
-function calibCollect(dets, pw, ph, now) {
-  collectPairs(calib, dets, pw, ph, now, 150);
-  calibStatus();
-  const n = calib.pairs.length;
-  if (n >= CALIB_PAIRS && n >= (calib.next || 0)) {
-    calib.next = n + 15;
-    const r = lensFit(calib.pairs, true);
-    if ((r && r.sd <= CALIB_SURE && r.rms < 2) || n >= CALIB_MAX) calibFinish(r);
   }
 }
 function collectPairs(into, dets, pw, ph, now, gap) {
@@ -985,7 +1109,7 @@ function viewStart(p, f, turned) {
       if (!T) continue;
       const R = [0, 1, 2].map(i => add(mul(T.x, F.x[i]), add(mul(T.y, F.y[i]), mul(T.z, F.z[i]))));
       const l = lensLM([{p, pts, q: {R, t: add(T.t, mul(T.z, HALF))}}], f, 0, 0, 6);
-      if (l.V[0].q.t[2] > 0.03 && (!best || l.cost < best.cost)) best = {cost: l.cost, v: l.V[0]};
+      if (l.V[0].q.t[2] > 0.03 && (!best || l.cost < best.cost)) best = {cost: l.cost, v: l.V[0], ka, kb};
     }
   }
   return best;
@@ -1018,30 +1142,188 @@ function lensFit(pairs, withK) {
   const a = half / best.f;
   return {fov: fovOf(best.f), k: best.k, sd: sd(0) * 2 * a / (1 + a * a) / RAD, rms: best.rms, n};
 }
+// The whole scene at once: views (a camera place each) of cubes standing on one table, which share their places, the
+// focal length and the distortion. Several cubes, metres of baseline instead of one cube's 40 mm, tell the field of view from
+// the distortion, which one cube cannot (it gave 73 degrees and strong distortion for a 65 degree lens without any).
+// views: [{cam: {R, t}, tags: [{key (cube), k (face), px}]}], cubes: Map key -> {P, th}, long: the picture's long side.
+const K_PRIOR = 0.04;
+function sceneFit(views, cubes, f, k, long, kPrior = K_PRIOR) {
+  const keys = [...cubes.keys()], at = new Map(keys.map((q, i) => [q, 2 + 3 * i])), G = 2 + 3 * keys.length, KP = 0.5 / kPrior;
+  let st = {f, k, cams: views.map(v => v.cam), cu: new Map(keys.map(q => [q, {P: [...cubes.get(q).P], th: cubes.get(q).th, z: 0}]))};
+  const project = (P, f, k) => { const z = Math.max(P[2], 0.02), x = P[0] / z, y = P[1] / z, r2 = x * x + y * y; return {z, x, y, r2, u: f * x * (1 + k * r2), v: f * y * (1 + k * r2)}; };
+  const costOf = st => { let c = (KP * st.k) ** 2;
+    views.forEach((v, i) => { for (const t of v.tags) cubeCorners(st.cu.get(t.key), t.k).forEach((w, j) => { const q = project(toCam(st.cams[i], w), st.f, st.k), a = Math.hypot(q.u - t.px[j][0], q.v - t.px[j][1]); c += a > HUBER ? HUBER * (2 * a - HUBER) : a * a; }); });
+    return c; };
+  const zeros = (n, m) => Array.from({length: n}, () => new Array(m).fill(0));
+  const normals = st => views.map((v, i) => {
+    const A = zeros(6, 6), B = zeros(6, G), C = zeros(G, G), a = new Array(6).fill(0), c = new Array(G).fill(0), cam = st.cams[i];
+    for (const t of v.tags) {
+      const cu = st.cu.get(t.key), g0 = at.get(t.key), mid = toCam(cam, [...cu.P, 0]);
+      cubeCorners(cu, t.k).forEach((w, j) => {
+        const P = toCam(cam, w), q = project(P, st.f, st.k), e = [q.u - t.px[j][0], q.v - t.px[j][1]], n = Math.hypot(...e), wt = n > HUBER ? HUBER / n : 1, arm = sub(P, cam.t);
+        const D = dP => { const dx = (dP[0] - q.x * dP[2]) / q.z, dy = (dP[1] - q.y * dP[2]) / q.z, d2 = 2 * st.k * (q.x * dx + q.y * dy), s = 1 + st.k * q.r2; return [st.f * (s * dx + q.x * d2), st.f * (s * dy + q.y * d2)]; };
+        const Ja = [...AXES.map(x => D(cross(x, arm))), ...AXES.map(D)];
+        const Jg = [[0, [q.u, q.v]], [1, [st.f * q.x * q.r2, st.f * q.y * q.r2]], [g0, D(cam.R[0])], [g0 + 1, D(cam.R[1])], [g0 + 2, D(cross(cam.R[2], sub(P, mid)))]];
+        const dt = (x, y) => wt * (x[0] * y[0] + x[1] * y[1]);
+        for (let m = 0; m < 6; m++) { a[m] += dt(Ja[m], e); for (let n = 0; n < 6; n++) A[m][n] += dt(Ja[m], Ja[n]); for (const [g, J] of Jg) B[m][g] += dt(Ja[m], J); }
+        for (const [g, J] of Jg) { c[g] += dt(J, e); for (const [h, K] of Jg) C[g][h] += dt(J, K); }
+      });
+    }
+    return {A, B, C, a, c};
+  });
+  const reduce = (N, st, lam) => {   // the cameras eliminated: the shared unknowns' equations
+    const S = zeros(G, G), b = new Array(G).fill(0), back = [];
+    S[1][1] += KP * KP; b[1] -= KP * KP * st.k;
+    for (const {A, B, C, a, c} of N) {
+      const Ad = A.map((row, i) => row.map((x, j) => i === j ? x * (1 + lam) + 1e-9 : x)), used = B[0].map((_, g) => g).filter(g => B.some(row => row[g] !== 0));
+      const y0 = solve(Ad, a.map(x => -x)), Y = new Map(used.map(g => [g, solve(Ad, B.map(row => row[g]))]));
+      if (!y0) return null;
+      back.push([y0, Y]);
+      for (const g of used) {
+        b[g] -= c[g]; for (let m = 0; m < 6; m++) b[g] -= B[m][g] * y0[m];
+        for (const h of used) { let x = C[g][h]; const y = Y.get(h); for (let m = 0; m < 6; m++) x -= B[m][g] * y[m]; S[g][h] += x; }
+      }
+    }
+    return {S: S.map((row, i) => row.map((x, j) => i === j ? x + C0(N, i) * (lam + 1e-7) + 1e-9 : x)), b, back};
+  };
+  const C0 = (N, i) => N.reduce((t, n) => t + n.C[i][i], 0);
+  let cost = costOf(st), lam = 1e-3, N = normals(st);
+  for (let it = 0; it < 40; it++) {
+    const E = reduce(N, st, lam), d = E && solve(E.S, E.b);
+    if (!d) { lam *= 10; if (lam > 1e6) break; continue; }
+    const s1 = {f: st.f * Math.exp(Math.max(-0.2, Math.min(0.2, d[0]))), k: Math.max(-0.5, Math.min(0.5, st.k + d[1])),
+      cams: st.cams.map((c, i) => poseStep(c, E.back[i][0].map((x, m) => { for (const [g, y] of E.back[i][1]) x -= y[m] * d[g]; return x; }))),
+      cu: new Map([...st.cu].map(([q, c]) => { const g = at.get(q); return [q, {P: [c.P[0] + d[g], c.P[1] + d[g + 1]], th: c.th + d[g + 2], z: 0}]; }))};
+    const c1 = costOf(s1);
+    if (c1 < cost) { const small = cost - c1 < 1e-5 * cost; st = s1; cost = c1; lam = Math.max(1e-9, lam / 10); N = normals(st); if (small) break; }
+    else { lam *= 10; if (lam > 1e6) break; }
+  }
+  const E = reduce(N, st, 0), one = new Array(G).fill(0); one[0] = 1;
+  const y = E && solve(E.S, one.map((_, i) => i === 1 ? 1 : 0)), x = E && solve(E.S, one), nc = views.reduce((t, v) => t + 4 * v.tags.length, 0), s2 = Math.max(0.04, cost / Math.max(1, 2 * nc - 6 * views.length - G)), a = long / 2 / st.f;
+  // the corners' errors are alike from view to view, so the views count for less than they are: a factor 2
+  return {fov: 2 * Math.atan(a) / RAD, k: st.k, sd: x && x[0] > 0 ? 2 * Math.sqrt(s2 * x[0]) * 2 * a / (1 + a * a) / RAD : Infinity, sdK: y && y[1] > 0 ? 2 * Math.sqrt(s2 * y[1]) : Infinity, rms: Math.sqrt(cost / nc), n: views.length, cubes: keys.length};
+}
+// A start for sceneFit at focal length f, from the snapshots alone ([{id, px}] each): which face each tag is on, where the
+// cubes and the camera are. Cubes may be moved between snapshots: the ones still standing as before (relative to each other)
+// are shared with the snapshots before, the others count as new cubes.
+function sceneStart(shots, f) {
+  const views = [], cubes = new Map(), latest = new Map(), size = px => Math.hypot(px[0][0] - px[2][0], px[0][1] - px[2][1]);
+  let serial = 0;
+  for (const {tags} of shots) {
+    const by = new Map(), poses = [];
+    for (const t of tags) { if (!by.has(t.id)) by.set(t.id, []); by.get(t.id).push(t.px); }
+    for (const [id, l] of by) {
+      l.sort((a, b) => size(b) - size(a));
+      const v = l.length > 1 && viewStart({a: l[0], b: l[1], cx: 0, cy: 0}, f, S.turned);
+      if (v && Math.sqrt(v.cost / 8) < 8) poses.push({id, two: true, w: 1 / (1 + v.cost), q: v.v.q, tags: [{k: v.ka, px: l[0]}, {k: v.kb, px: l[1]}]});
+    }
+    // up: what most of the two-sided cubes say; it tells the face of the cubes showing one side
+    let up = null, n = 0;
+    for (const o of poses) { const g = poses.filter(p => dot(p.q.R[2], o.q.R[2]) > 0.93); if (g.length > n) { n = g.length; up = norm(g.reduce((t, p) => add(t, mul(p.q.R[2], p.w)), [0, 0, 0])); } }
+    if (!up) continue;
+    for (let i = poses.length - 1; i >= 0; i--) if (dot(poses[i].q.R[2], up) < 0.93) poses.splice(i, 1);
+    for (const [id, l] of by) {
+      if (l.length > 1 || !S.turned) continue;
+      const T = tagPose(l[0], f, 0, 0); if (!T) continue;
+      let k = 0, b = -2;
+      for (let i = 0; i < 4; i++) { const d = dot(add(mul(T.x, Math.sin(i * Math.PI / 2)), mul(T.y, -Math.cos(i * Math.PI / 2))), up); if (d > b) { b = d; k = i; } }
+      const F = FACE_TAGS[1][k], R = [0, 1, 2].map(i => add(mul(T.x, F.x[i]), add(mul(T.y, F.y[i]), mul(T.z, F.z[i]))));
+      if (b > 0.8) poses.push({id, q: {R, t: add(T.t, mul(T.z, HALF))}, tags: [{k, px: l[0]}]});
+    }
+    const camOf = (q, c) => {   // the camera when cube c (its place) is seen at pose q
+      const co = Math.cos(c.th), si = Math.sin(c.th), R = [sub(mul(q.R[0], co), mul(q.R[1], si)), add(mul(q.R[0], si), mul(q.R[1], co)), q.R[2]];
+      return {R, t: sub(q.t, add(mul(R[0], c.P[0]), mul(R[1], c.P[1])))};
+    };
+    let best = null;
+    for (const o of poses) {
+      const c = latest.get(o.id); if (!c || !o.two) continue;
+      let cam = camOf(o.q, cubes.get(c)), same = [o];
+      for (let i = 0; i < 3; i++) {
+        cam = fitCamera(same.flatMap(p => p.tags.flatMap(t => cubeCorners(cubes.get(latest.get(p.id)), t.k).map((w, j) => [w, t.px[j]]))), cam, f, 20);
+        same = poses.filter(p => latest.has(p.id) && misfit(cubes.get(latest.get(p.id)), p.tags, cam, f) < (i ? 3 : 8));
+        if (!same.length) break;
+      }
+      if (same.length && (!best || same.length > best.same.length)) best = {cam, same};
+    }
+    const cam = best ? best.cam : camOf(poses.find(o => o.two).q, {P: [0, 0], th: 0}), same = new Set(best ? best.same : []), out = [];
+    for (const o of poses) {
+      if (!same.has(o)) {
+        const w = toWorld(cam, o.q.t), x = cam.R.map(a => dot(a, o.q.R[0])), tr = {P: [w[0], w[1]], th: Math.atan2(x[1], x[0]), z: 0};
+        fitCube(tr, o.tags, cam, f, false, true);
+        const key = `${o.id}:${++serial}`; cubes.set(key, tr); latest.set(o.id, key);
+      }
+      for (const t of o.tags) out.push({key: latest.get(o.id), k: t.k, px: t.px});
+    }
+    views.push({cam: {R: cam.R, t: cam.t}, tags: out});
+  }
+  return {views, cubes};
+}
+function shotsFit(shots, long) {
+  const half = long / 2, starts = new Set([Math.round(S.fov), 65, 105]);
+  let best = null;
+  for (const fov of starts) {
+    const f = half / Math.tan(fov * RAD / 2), {views, cubes} = sceneStart(shots, f);
+    if (!views.length) continue;
+    const r = sceneFit(views, cubes, f, 0, long);
+    if (r && Number.isFinite(r.rms) && r.fov > 25 && r.fov < 150 && (!best || r.rms < best.rms)) { best = r; best.start = [views, cubes, f]; }
+  }
+  if (best) {   // no clear distortion: then none (the tags' own errors look like a little of it), which makes the field of view surer
+    const [v, c, f] = best.start; delete best.start;
+    if (Math.abs(best.k) < 3 * best.sdK) { const r = sceneFit(v, c, f, 0, long, 1e-4); if (r && r.rms < 1.15 * best.rms + 0.05) best = Object.assign(r, {k: 0}); }
+  }
+  return best;
+}
+// A snapshot: the tags of this frame.
+function calibView(dets, pw, ph) {
+  calib.want = false;
+  const tags = dets.filter(d => d.margin >= 30).map(d => ({id: d.id, px: d.corners.map(p => [p.x - pw / 2, p.y - ph / 2])})).filter(t => Math.min(...t.px.map((p, i) => Math.hypot(p[0] - t.px[(i + 1) % 4][0], p[1] - t.px[(i + 1) % 4][1]))) >= 8);
+  const ids = tags.map(t => t.id), on = new Set(ids).size, two = new Set(ids.filter((x, i) => ids.indexOf(x) !== i)).size;
+  if (!two) { calibSay('✗ No cube with two sides in view: turn a corner towards the camera and try again.', 'bad'); return; }
+  calib.shots.push({tags, cubes: on, two}); calib.long = Math.max(pw, ph);
+  const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
+  calibShow();
+}
+function calibSay(msg, cls) { $('calText').textContent = msg; $('calText').className = cls || ''; }
+const calibGood = r => r && r.sd <= 2.5 && r.rms < 2;
+function calibShow() {   // after a snapshot (or one taken back): what they say together
+  const n = calib.shots.length, last = calib.shots[n - 1];
+  $('calCount').textContent = n ? `${n} snapshot${n > 1 ? 's' : ''}` : 'Calibrate this camera';
+  $('calUndo').disabled = !n;
+  const r = calib.fit = n >= 3 ? shotsFit(calib.shots, calib.long) : null;
+  $('calDone').disabled = !calibGood(r);
+  if (!n) calibSay('Stand 3 or more cubes on the table, spread over the picture, each with a corner towards the camera. Hold still and tap Snapshot. Then take more from other sides, near and far; you may move the cubes in between.');
+  else if (n < 3) calibSay(`Got ${last.cubes} cube${last.cubes > 1 ? 's' : ''}, ${last.two} with two sides. ${3 - n} more to go.`);
+  else if (!r || r.rms >= 2) calibSay(`✗ The snapshots do not fit together${r ? ` (${r.rms.toFixed(1)} px off)` : ''}. Undo the last one, and hold the phone still.`, 'bad');
+  else calibSay(`FOV ${r.fov.toFixed(1)}° ± ${r.sd.toFixed(1)}°: ` + (r.sd <= CALIB_SURE ? '✓ accurate. Tap Done, or add more.' : r.sd <= 2.5 ? 'usable; a few more snapshots make it better.' : 'not certain yet, take more: other sides, near and far.'), r.sd <= CALIB_SURE ? 'good' : '');
+  if (calibGood(r) && Math.abs(r.fov - S.fov) > 1) S.fov = r.fov;   // the picture's overlay follows (put back on Cancel)
+}
 function calibStatus(msg) {
-  $('calibMsg').textContent = msg || (calib ? `Show a cube close by with a corner towards the camera, and move it (or the phone) slowly to all parts of the picture: ${calib.pairs.length}/${calib.pairs.length < CALIB_PAIRS ? CALIB_PAIRS : CALIB_MAX + ' (not certain enough yet: closer, and near the edges too)'}` : '');
+  $('calibMsg').textContent = msg || '';
 }
 function calibCancel(msg) {
-  calib = null; api.opts(1.5, 0.0, 1, 1, 0, 1, 0);
-  $('calib').textContent = 'Calibrate camera'; $('calibMsg').className = 'hint'; calibStatus(msg);
+  if (calib) { S.fov = calib.fov0; resetTracking(); }
+  calib = null; $('calBox').style.display = 'none';
+  $('calibMsg').className = 'hint'; calibStatus(msg);
 }
-function calibFinish(r) {
-  const pairs = calib.pairs; calibCancel('');
-  if (r === undefined) r = lensFit(pairs, true);
-  lastCalib = {pairs, fit: r, at: new Date().toISOString()};
-  const end = (msg, ok) => { $('calibMsg').className = 'hint ' + (ok ? 'good' : 'bad'); calibStatus(msg); toast(msg, ok ? 8000 : 15000); };   // the outcome stays next to the button until the next try
-  if (!r) { end(`✗ NOT calibrated: only ${pairs.length} usable views. Keep going until it stops by itself (at least ${CALIB_PAIRS} views).`); return; }
-  if (r.sd > 2.5 || r.rms > 3) { end(`✗ NOT calibrated, the result is too uncertain (${r.fov.toFixed(0)}° ± ${r.sd.toFixed(1)}°, corners ${r.rms.toFixed(1)} px off, ${pairs.length} views). ${r.rms > 3 ? 'Move more slowly, in good light.' : 'Hold the cube closer and show it in all parts of the picture.'}`); return; }
-  setLens(r.fov, r.k, true); resetTracking();
-  end(`✓ Camera calibrated: FOV ${S.fov}° ± ${r.sd.toFixed(1)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; corners fit within ${r.rms.toFixed(1)} px`, true);
+function calibDone() {
+  const {shots, long, fit: r} = calib;
+  if (!calibGood(r)) return;
+  lastCalib = {shots, long, fit: r, at: new Date().toISOString()};
+  calibCancel('');
+  setLens(r.fov, Math.abs(r.k) < 0.01 ? 0 : r.k, true); resetTracking();
+  const msg = `✓ Camera calibrated: FOV ${S.fov}° ± ${r.sd.toFixed(1)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; ${shots.length} snapshots, corners fit within ${r.rms.toFixed(1)} px`;
+  calibStatus(msg); $('calibMsg').className = 'hint good'; toast(msg, 8000);
 }
 $('calib').onclick = () => {
-  if (calib) { calibFinish(); return; }
-  if (!source) return;
-  $('calibMsg').className = 'hint';
-  calib = {pairs: [], last: 0}; $('calib').textContent = 'Finish calibration'; calibStatus();
-  api.opts(1.0, 0.0, 1, 1, 0, 1, 0);   // full-resolution quads: finds the slanted second face more often (slower)
+  if (!source || calib) return;
+  if (GAME.on) hideModal();
+  calib = {shots: [], fit: null, want: false, fov0: S.fov, long: 0}; resetTracking(); calibStatus('');
+  setPanel(false); $('calBox').style.display = 'block'; calibShow();
 };
+$('calShot').onclick = () => { if (calib) { calib.want = true; } };
+$('calUndo').onclick = () => { if (calib) { calib.shots.pop(); calibShow(); } };
+$('calDone').onclick = () => { if (calib) calibDone(); };
+$('calCancel').onclick = () => { if (calib) calibCancel('Calibration cancelled; nothing changed.'); };
 
 // ---------- light path ----------
 // Traced in table coordinates: [x, y] along E1, E2 in the table plane and z, the height along U (W3 turns a
@@ -1747,16 +2029,16 @@ const LEVELS = [
       const n = best.seq.length, who = [...new Set(best.seq.map(e => '#' + e.id))].join(' and ');
       return {ok: n >= 4, score: n, msg: `${n} bounce${n === 1 ? '' : 's'}${who ? ' between ' + who : ''}, then the wafer${n < 4 ? ' (4 needed)' : ''}`};
     }},
-  {id: 'twice', name: 'Twice around', src: {type: 'straight'}, def: mir(0, 60, {passBack: true}), cubes: {2: mir(0, 60, {passBack: true})}, hold: 1,
-    goal: 'Mirror A → B → C → A → B → C, then the wafer.',
-    intro: '<p>Send the beam around a triangle of three mirrors <b>twice</b>: from mirror A to B to C, back to A, to B and C again, and only then to the wafer.</p><p>The mirrors act 60 mm wide here (the dashed line). From behind, the beam passes through the outer 10 mm on either side: only the real 40 mm disc blocks it. A mirror\'s panel has a <i>tilt trim</i>.</p>',
-    tip: 'after one round the beam comes back parallel but shifted: let the wafer catch it just past the edge of mirror A.',
+  {id: 'twice', name: 'Twice around', src: {type: 'straight'}, def: mir(0, 60, {passBack: true}), cubes: {2: mir(0, 60, {passBack: true})}, hold: 1, need: [0],
+    goal: 'Around a square of four mirrors, twice: A → B → C → D → A → B → C → D.',
+    intro: '<p>Set four mirrors in a square and send the beam around it <b>twice</b>: from mirror A to B, C and D, back to A, and round once more. The beam need not go anywhere after that: the wafer is not used.</p><p>The mirrors act 60 mm wide here (the dashed line). From behind, the beam passes through the outer 10 mm on either side: only the real 40 mm disc blocks it. A mirror\'s panel has a <i>tilt trim</i>.</p>',
+    tip: 'let the beam enter from behind, just past the edge of the last mirror (D), along the line from D to A.',
     check: R => {
-      for (const r of onWafer(R)) {
-        const s = r.seq.map(e => e.id);
-        if (s.length === 6 && new Set(s.slice(0, 3)).size === 3 && s.every((x, i) => i < 3 || x === s[i - 3])) return {ok: true, msg: viaText(r.seq)};
-      }
-      return {msg: beamText(R) + ' · needed: A → B → C → A → B → C → wafer'};
+      const s = R.main.seq.map(e => e.id), four = new Set(s.slice(0, 4)).size === 4;
+      let n = Math.min(s.length, 4);
+      if (four) while (n < s.length && s[n] === s[n - 4]) n++;
+      if (four && n >= 8) return {ok: true, msg: 'laser → ' + s.slice(0, 8).map(i => '#' + i).join(' → ')};
+      return {msg: (four ? `${n} of the 8 bounces` : beamText(R)) + ' · needed: A → B → C → D, twice'};
     }},
   {id: 'printF', name: 'Print the F', v3: true, src: {type: 'cone', div: 8, k: 4}, def: FLAT, fscale: 0.5, inset: 'F', hold: 1.5, need: [0, 1, 2],
     cubes: {2: {role: 'reticle', fmask: true, oneSide: true}, 3: mir(50, 100), 4: mir(40, 100), 5: mir(0, 100), 6: mir(-100, 100), 7: mir(100, 100)},
@@ -2413,7 +2695,7 @@ function drawOverlay(DW, DH, now) {
   octx.clearRect(0, 0, DW, DH);
   const proj = projector(DW, DH), lw = Math.max(1.5, DW / 640);
   octx.lineWidth = lw; octx.font = `bold ${Math.round(DW / 55)}px system-ui`;
-  if (S.tags) for (const t of lastTags) {
+  if (S.tags || calib) for (const t of lastTags) {   // while calibrating always: is every cube seen with two sides?
     if (!t.ok && !S.rejected) continue;
     octx.strokeStyle = t.ok ? 'rgba(50,255,100,0.5)' : 'rgba(255,85,85,0.5)'; octx.beginPath();
     t.corners.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
