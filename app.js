@@ -15,8 +15,9 @@
 
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
+const MIRROR_FACE = 0.0017;   // a mirror's reflecting face lies this far in front of its holder's middle (measured with a real laser, reports 0005-0012)
 
-const VERSION = 'EUV v36 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v37 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -153,7 +154,7 @@ function toast(msg, ms) {
 }
 function keepLens() { if (camKey) { LENS_CAL[camKey] = {fov: S.fov, k: S.lensK, id: camId, m: 2}; save('laserMirrors.lens', LENS_CAL); } }
 function setLens(fov, k, persist) {
-  S.fov = Math.round(fov * 10) / 10; S.lensK = Math.round(k * 1000) / 1000;
+  S.fov = Math.round(fov * 100) / 100; S.lensK = Math.round(k * 1000) / 1000;
   for (const q of ['fov', 'lensK']) { $(q).value = S[q]; document.querySelector(`[data-for="${q}"]`).textContent = S[q]; }
   save('euvMirrors.settings', S);
   if (persist && camKey) {
@@ -887,6 +888,13 @@ function detectAndTrack(now, pw, ph, DW, DH) {
       else if (misfit(tr, tags, camNow, f) > limit(tr, tags)) { tr.mv = (tr.mv || 0) + 1; if (tr.mv >= 3) afresh(); }   // moved: start again from here
       else { tr.mv = 0; fitCube(tr, tags, camNow, f, !!tr.z || !S.flat, false); }
     }
+    // Cubes that agree on another height than the table's are on the table: then its height was wrong (set by one badly
+    // seen cube). At least two, and either below it, where no cube can be, or all that are in view.
+    const off0 = meas.map(m => m[1]).filter(t => t.P && t.z), mz = off0.reduce((a, t) => a + t.z, 0) / (off0.length || 1);
+    if (S.flat && off0.length > 1 && off0.every(t => Math.abs(t.z - mz) < 0.006) && (mz < -0.006 || off0.length === meas.length)) {
+      camNow.t = add(camNow.t, mul(camNow.R[2], mz));
+      for (const m of meas) { const t = m[1]; if (!t.P) continue; t.z = 0; t.info = null; t.mv = 0; fitCube(t, t.tagsNow, camNow, f, false, true); }
+    }
     // A layout that does not fit (a start on a tag whose pose was wrong) is not kept but tried again in the next frame;
     // if it never fits (a wrong field of view), it is taken as it is after a while.
     const worst = Math.max(...meas.map(m => m[1].P ? misfit(m[1], m[1].tagsNow, camNow, f) : 0));
@@ -1294,7 +1302,7 @@ function calibShow() {   // after a snapshot (or one taken back): what they say 
   if (!n) calibSay('Stand 3 or more cubes on the table, spread over the picture, each with a corner towards the camera. Hold still and tap Snapshot. Then take more from other sides, near and far; you may move the cubes in between.');
   else if (n < 3) calibSay(`Got ${last.cubes} cube${last.cubes > 1 ? 's' : ''}, ${last.two} with two sides. ${3 - n} more to go.`);
   else if (!r || r.rms >= 2) calibSay(`✗ The snapshots do not fit together${r ? ` (${r.rms.toFixed(1)} px off)` : ''}. Undo the last one, and hold the phone still.`, 'bad');
-  else calibSay(`FOV ${r.fov.toFixed(1)}° ± ${r.sd.toFixed(1)}°: ` + (r.sd <= CALIB_SURE ? '✓ accurate. Tap Done, or add more.' : r.sd <= 2.5 ? 'usable; a few more snapshots make it better.' : 'not certain yet, take more: other sides, near and far.'), r.sd <= CALIB_SURE ? 'good' : '');
+  else calibSay(`FOV ${r.fov.toFixed(2)}° ± ${r.sd.toFixed(2)}°: ` + (r.sd <= CALIB_SURE ? '✓ accurate. Tap Done, or add more.' : r.sd <= 2.5 ? 'usable; a few more snapshots make it better.' : 'not certain yet, take more: other sides, near and far.'), r.sd <= CALIB_SURE ? 'good' : '');
   if (calibGood(r) && Math.abs(r.fov - S.fov) > 1) S.fov = r.fov;   // the picture's overlay follows (put back on Cancel)
 }
 function calibStatus(msg) {
@@ -1311,8 +1319,9 @@ function calibDone() {
   lastCalib = {shots, long, fit: r, at: new Date().toISOString()};
   calibCancel('');
   setLens(r.fov, Math.abs(r.k) < 0.01 ? 0 : r.k, true); resetTracking();
-  const msg = `✓ Camera calibrated: FOV ${S.fov}° ± ${r.sd.toFixed(1)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; ${shots.length} snapshots, corners fit within ${r.rms.toFixed(1)} px`;
-  calibStatus(msg); $('calibMsg').className = 'hint good'; toast(msg, 8000);
+  const msg = `✓ Camera calibrated: FOV ${S.fov.toFixed(2)}° ± ${r.sd.toFixed(2)}°, ${S.lensK ? `lens distortion ${S.lensK} (taken out of the picture)` : 'no lens distortion to speak of'}; ${shots.length} snapshots, corners fit within ${r.rms.toFixed(1)} px`;
+  calibStatus(msg); $('calibMsg').className = 'hint good';   // said once: gone after a while
+  setTimeout(() => { if ($('calibMsg').textContent === msg) calibStatus(''); }, 10000);
 }
 $('calib').onclick = () => {
   if (!source || calib) return;
@@ -1467,6 +1476,7 @@ function traceBeams(now) {
       el.Zs = [-N0[0] * Math.sin(v), -N0[1] * Math.sin(v), Math.cos(v)];
       const g = discGeom(id, cfg);
       el.hw = g.hw; el.f = g.f; el.R = ideal ? 0 : g.R;
+      if (cfg.role === 'mirror' && cfg.oneSide) el.p = add(el.p, mul(el.N, MIRROR_FACE));
       if (el.R) el.C = add(el.p, mul(el.N, el.R));
       els.push(el);
     }
