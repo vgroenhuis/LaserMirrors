@@ -6,7 +6,7 @@ Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The ca
 
 ## Game
 
-*Start game* plays the levels in order (or pick one under *from level*, or with *Levels* at any time). Every level opens with its objective and what each cube is in that level; the source's beam (straight, fan, cone, 3D bundle), the mirrors' focal lengths, half-transparent mirrors, lenses, a grating, a camera and a TV screen all depend on the level. The box at the top shows the goal and progress; hold the solution for a moment and the next level starts after a short countdown (*Stay here* to keep playing). Progress, best scores and per-level cube tweaks are saved in the browser.
+*Start game* plays the levels in order (or pick one under *from level*, or with *Levels* at any time). Every level opens with its objective and what each cube is in that level; the source's beam (straight, fan, cone, 3D bundle), the mirrors' focal lengths, half-transparent mirrors, lenses, a grating, a camera and a TV screen all depend on the level. The box at the top shows the goal and progress; hold the solution for a moment and the box turns green with a *Next level* button. Nothing covers the scene and the next level only starts when you tap it. Progress, best scores and per-level cube tweaks are saved in the browser.
 
 1. **One mirror** - laser, one mirror, wafer.
 2. **Via the reticle** - mirror, reticle, mirror, wafer.
@@ -75,7 +75,7 @@ Modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging so
 
 ## Version
 
-The version (e.g. `EUV v32 (2026-12-21)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v33 (2026-12-21)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 

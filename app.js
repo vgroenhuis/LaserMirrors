@@ -16,7 +16,7 @@
 const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 
-const VERSION = 'EUV v32 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v33 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -1867,7 +1867,7 @@ const LEVELS = [
 ];
 
 const GSTATE = load('euvMirrors.game', {done: {}, adj: {}, best: {}});
-const GAME = {on: false, li: 0, lv: null, phase: 'off', okSince: null, prog: 0, best: null, msg: '', timer: null};
+const GAME = {on: false, li: 0, lv: null, phase: 'off', okSince: null, prog: 0, best: null, msg: '', finished: false};
 
 function srcText(sp) {
   return {straight: 'laser: a straight beam', fan: `source: a fan of ${sp.n} rays, ±${sp.div}°`, cone: `source: a cone of light, ±${sp.div}° sideways and up/down`,
@@ -1901,7 +1901,7 @@ function cubeLabel(id, cfg) {
 }
 
 function modal(html, buttons) {
-  clearInterval(GAME.timer); GAME.timer = null;
+  
   $('mBody').innerHTML = html;
   const bb = $('mBtns'); bb.innerHTML = '';
   for (const [text, fn, main] of buttons) {
@@ -1911,14 +1911,14 @@ function modal(html, buttons) {
   $('modal').style.display = 'flex';
 }
 function hideModal() {
-  clearInterval(GAME.timer); GAME.timer = null;
+  
   $('modal').style.display = 'none';
-  if (GAME.phase === 'intro') { GAME.phase = 'play'; GAME.okSince = null; }
-  if (GAME.phase === 'done') GAME.phase = 'free';
+  if (GAME.phase === 'intro') { GAME.phase = GAME.finished ? 'free' : 'play'; GAME.okSince = null; }
 }
 function startLevel(i) {
   GAME.on = true; GAME.li = Math.max(0, Math.min(LEVELS.length - 1, i)); GAME.lv = LEVELS[GAME.li];
-  GAME.okSince = null; GAME.prog = 0; GAME.msg = ''; GAME.best = null;
+  GAME.okSince = null; GAME.prog = 0; GAME.msg = ''; GAME.best = null; GAME.finished = false;
+  $('gDone').style.display = 'none'; $('gNext').style.display = ''; $('game').classList.remove('done');
   imprints.clear(); bestScore.clear(); mask.blocked = new Map(); hideCfg();
   GSTATE.cur = GAME.li; save('euvMirrors.game', GSTATE);
   $('game').style.display = 'block';
@@ -1977,21 +1977,16 @@ function showLevels() {
     [['Free play', () => { hideModal(); freePlay(); }], ['Main screen', goHome], ['Close', hideModal]]);
   for (const b of document.querySelectorAll('#mBody [data-lv]')) b.onclick = () => { startLevel(+b.dataset.lv); if (!source) startCamera(); };
 }
+// Done: the level's box says so and offers the next level; nothing covers the scene and nothing moves on by itself.
 function complete() {
   const lv = GAME.lv, last = GAME.li === LEVELS.length - 1;
-  GAME.phase = 'done';
+  GAME.phase = 'free'; GAME.finished = true;
   GSTATE.done[lv.id] = true; save('euvMirrors.game', GSTATE);
-  const next = () => startLevel(GAME.li + 1);
-  modal(`<div class="lvno">Level ${GAME.li + 1} of ${LEVELS.length}</div><h2>✓ ${lv.name}: done!</h2><p>${GAME.msg}</p>` +
-    (last ? '<p>That was the last level - well done! Try the others again, or free play.</p>' : `<p>Next: <b>${LEVELS[GAME.li + 1].name}</b></p>`),
-    last ? [['All levels', showLevels, true], ['Stay here', hideModal]] : [['Next level ▶', next, true], ['Stay here', hideModal], ['All levels', showLevels]]);
-  if (!last) {
-    let left = 6;
-    const b = $('mBtns').firstChild, tick = () => { b.textContent = `Next level ▶ (${left})`; };
-    tick();
-    GAME.timer = setInterval(() => { left--; if (left <= 0) next(); else tick(); }, 1000);
-  }
+  $('gDoneText').textContent = last ? '✓ Done! That was the last level.' : '✓ Level done!';
+  $('gDoneNext').textContent = last ? 'All levels' : 'Next level ▶';
+  $('gDone').style.display = 'flex'; $('gNext').style.display = 'none'; $('game').classList.add('done');
 }
+$('gDoneNext').onclick = () => GAME.li === LEVELS.length - 1 ? showLevels() : startLevel(GAME.li + 1);
 const ROLE_NAME = {laser: 'laser', mirror: 'mirror', reticle: 'reticle', wafer: 'wafer', lens: 'lens', camera: 'camera', screen: 'TV', wall: 'wall', none: 'not used'};
 function gameTick(R, now) {
   if (!GAME.on || !GAME.lv) return;
@@ -2263,10 +2258,53 @@ function projector(DW, DH) {
   const f = focalPx(DW, DH);
   return P => P[2] > 0.02 ? [f * P[0] / P[2] + DW / 2, f * P[1] / P[2] + DH / 2] : null;
 }
-function cubeEdges(tr) {
-  const Z = U, X = tr.X, Y = cross(Z, X), P = (i, j, k) => add(add(add(tr.c, mul(X, i * HALF)), mul(Y, j * HALF)), mul(Z, k * HALF));
+// Outlines of real things, without the parts one cannot see. A solid is a box {c, ax (3 axes), h (half sizes)} or a
+// round disc {c, T, Z, N, r}. solidsOf: a cube, its tile, and what stands on it (laser housing, or disc and cradle).
+function solidsOf(id, tr) {
+  const Z = U, X = tr.X, Y = cross(Z, X), cfg = cubeCfg(id), top = add(tr.c, mul(Z, HALF)), out = {cube: {c: tr.c, ax: [X, Y, Z], h: [HALF, HALF, HALF]}, on: []};
+  if (cfg.role === 'none') return out;
+  out.on.push({c: add(top, mul(Z, 0.0023)), ax: [X, Y, Z], h: [0.0195, 0.0195, 0.0023], plain: true});
+  if (cfg.role === 'laser') { const D = rotAbout(X, Z, cfg.turn * Math.PI / 2); out.on.push({c: add(top, mul(Z, 0.019)), ax: [D, cross(Z, D), Z], h: [0.019, 0.0115, 0.0145]}); }
+  else if (DISC_ROLES.has(cfg.role)) {
+    const T = rotAbout(X, Z, discAngle(cfg.role) + cfg.turn * Math.PI / 2), N = cross(Z, T);
+    out.on.push({c: add(top, mul(Z, 0.008)), ax: [T, N, Z], h: [0.018, 0.004, 0.0035], plain: true}, {c: add(tr.c, mul(Z, HALF + S.beamH / 1000)), T, Z, N, r: R_MIRROR});
+  }
+  return out;
+}
+function boxEdges({c, ax, h}) {
+  const P = (i, j, k) => add(add(add(c, mul(ax[0], i * h[0])), mul(ax[1], j * h[1])), mul(ax[2], k * h[2]));
   const v = [P(-1, -1, -1), P(1, -1, -1), P(1, 1, -1), P(-1, 1, -1), P(-1, -1, 1), P(1, -1, 1), P(1, 1, 1), P(-1, 1, 1)];
   return [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]].map(([a, b]) => [v[a], v[b]]);
+}
+const discEdges = d => Array.from({length: 40}, (_, i) => [i, i + 1].map(k => add(d.c, add(mul(d.T, d.r * Math.cos(k * Math.PI / 20)), mul(d.Z, d.r * Math.sin(k * Math.PI / 20))))));
+// Is point P (camera at the origin) behind one of the solids, by more than 1.5 mm?
+function behind(P, solids) {
+  const far = 1 - 0.0015 / len(P);
+  return solids.some(s => {
+    if (s.r) { const den = dot(P, s.N), t = Math.abs(den) > 1e-9 ? dot(s.c, s.N) / den : -1; return t > 0 && t < far && len(sub(mul(P, t), s.c)) < s.r * 0.98; }
+    let t0 = 0, t1 = 1;
+    for (let i = 0; i < 3; i++) {
+      const o = -dot(s.c, s.ax[i]), d = dot(P, s.ax[i]);
+      if (Math.abs(d) < 1e-9) { if (Math.abs(o) > s.h[i]) return false; continue; }
+      const a = (-s.h[i] - o) / d, b = (s.h[i] - o) / d;
+      t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b));
+    }
+    return t0 < far && t1 - t0 > 0.001 / len(P);   // through it, not just along its edge
+  });
+}
+function outline(proj, edges, solids) {   // draws the visible parts of the edges
+  octx.beginPath();
+  for (const [A, B] of edges) {
+    const n = Math.max(1, Math.ceil(len(sub(B, A)) / 0.0025));
+    let pen = false;
+    for (let i = 0; i < n; i++) {
+      const vis = !behind(lerp3(A, B, (i + 0.5) / n), solids), a = vis && proj(lerp3(A, B, i / n)), b = vis && proj(lerp3(A, B, (i + 1) / n));
+      if (!a || !b) { pen = false; continue; }
+      if (!pen) octx.moveTo(...a);
+      octx.lineTo(...b); pen = true;
+    }
+  }
+  octx.stroke();
 }
 // An image laid onto a face in the picture: P0, P1, P2 are where its top-left, top-right and bottom-left corners
 // land (an affine fit: close enough for a small face); clip: an outline to keep it inside.
@@ -2376,6 +2414,7 @@ function drawOverlay(DW, DH, now) {
     octx.fillStyle = t.ok ? 'rgba(50,255,100,0.6)' : 'rgba(255,85,85,0.6)';
     octx.fillText(t.id + (t.face >= 0 ? ' ' + ['+X', '+Y', '-X', '-Y'][t.face] : ''), c[0] - 10, c[1] + 5);
   }
+  let solids = null;
   for (const [id, tr] of tracks) {
     if (!tr.confirmed) continue;
     const hidden = !tr.seenNow, sel = id === selected;
@@ -2467,9 +2506,12 @@ function drawOverlay(DW, DH, now) {
     if (!(S.tags || hidden || sel)) continue;
     octx.strokeStyle = sel ? '#e0b0ff' : hidden ? 'rgba(200,170,255,0.4)' : 'rgba(120,230,255,0.45)';
     octx.setLineDash(hidden ? [6, 5] : []); octx.lineWidth = sel ? lw * 2 : lw;
-    octx.beginPath();
-    for (const [a, b] of cubeEdges(tr)) { const pa = proj(a), pb = proj(b); if (pa && pb) { octx.moveTo(...pa); octx.lineTo(...pb); } }
-    octx.stroke(); octx.setLineDash([]);
+    const own = solidsOf(id, tr);
+    // a cube whose tags are covered is dashed, also where another cube stands in front: only its own solids count then
+    const front = hidden ? [own.cube, ...own.on] : solids = solids || [...tracks].filter(([, t]) => t.confirmed).flatMap(([i, t]) => { const o = solidsOf(i, t); return [o.cube, ...o.on]; });
+    outline(proj, boxEdges(own.cube), front);
+    if (sel) for (const o of own.on) if (!o.plain) outline(proj, o.r ? discEdges(o) : boxEdges(o), front);   // and what stands on it
+    octx.setLineDash([]);
     const top = proj(add(tr.c, mul(U, HALF * 1.1)));
     if (top && (S.tags || sel)) { octx.fillStyle = octx.strokeStyle; octx.fillText(`#${id}`, top[0] - 12, top[1] - 6); }
     if (sel) {   // arrow: the laser's direction, or the mirror's reflecting side
