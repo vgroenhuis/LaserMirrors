@@ -7,7 +7,7 @@
 // table's normal, U, learnt from the side tags (their upright axis is accurate). Each cube is
 // its centre c and its +X axis (horizontal); its +Z is U.
 //
-// Geometry (CAD generators, closer.ram.eemcs.utwente.nl): cube 40 mm with a 30 mm black tag
+// Geometry (CAD generators, cls.eemcs.utwente.nl): cube 40 mm with a 30 mm black tag
 // square on each face. The laser holder's beam leaves the front face of its housing (19.5 mm from
 // the tile's centre) along the tile's +X, 20 mm above the tile top; a mirror holder keeps a 40 mm
 // disc upright along the tile's diagonal with its centre 20 mm above the tile top. Defaults: the
@@ -17,7 +17,7 @@ const $ = id => document.getElementById(id);
 const HALF = 0.020, TAG = 0.030, R_MIRROR = 0.020, LASER_FRONT = 0.0195;
 const MIRROR_FACE = 0.0017;   // a mirror's reflecting face lies this far in front of its holder's middle (measured with a real laser, reports 0005-0012)
 
-const VERSION = 'EUV v38 (2026-12-21)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
+const VERSION = 'EUV v39 (2026-12-23)';   // bump on every release (and app.js?v= in index.html): shown in the HUD and on the start screen
 document.getElementById('ver').textContent = VERSION;
 
 // ---------- settings ----------
@@ -337,8 +337,8 @@ function saveShot(DW, DH) {
 
 // ---------- report: the current frame and everything known about it, sent to Vincent's server ----------
 // The camera frame, the picture as shown, the settings, the cubes found and the traced light, to look into
-// what went wrong later (receiver: ~/apps/laser-reports on the CloSer server). Only on a tap of Report.
-const REPORT_URL = 'https://closer.ram.eemcs.utwente.nl/laser-reports/api/report', REPORT_LABEL = '&#9873;<span class="t"> Report</span>';
+// what went wrong later (receiver: ~/apps/laser-reports on the cls server). Only on a tap of Report.
+const REPORT_URL = 'https://cls.eemcs.utwente.nl/laser-reports/api/report', REPORT_LABEL = '&#9873;<span class="t"> Report</span>';
 let wantReport = 0, reportRaw = null, lastCalib = null;   // wantReport: 1 take the camera frame, 2 take the picture and send
 const history60 = [];   // the last 60 searched frames: what was detected and which way was up, to see how things went wrong
 function noteFrame(now, dets, pw, ph) {

@@ -30,8 +30,8 @@ Augmented reality for laser-and-mirror puzzles built from AprilTag cubes. The ca
 
 ## Hardware
 
-- **Cubes:** 40 mm [AprilTag cubes](https://closer.ram.eemcs.utwente.nl/cad-generators/apriltag-cube.html), tag16h5, the same id on all faces, **side tags turned** (a quarter turn more on each side face, so one tag tells which face it is and so the cube's heading).
-- **Cube #0:** the light source, on the [laser holder](https://closer.ram.eemcs.utwente.nl/cad-generators/game-tiles.html) tile (beam 20 mm above the tile top); by default it points along the cube's +X (the face with the red dot).
+- **Cubes:** 40 mm [AprilTag cubes](https://cls.eemcs.utwente.nl/cad-generators/apriltag-cube.html), tag16h5, the same id on all faces, **side tags turned** (a quarter turn more on each side face, so one tag tells which face it is and so the cube's heading).
+- **Cube #0:** the light source, on the [laser holder](https://cls.eemcs.utwente.nl/cad-generators/game-tiles.html) tile (beam 20 mm above the tile top); by default it points along the cube's +X (the face with the red dot).
 - **Cube #1:** the wafer (wafer holder), **#2** the reticle (mask holder), **#3-#7** mirrors (mirror holder with a 40 mm acrylic mirror disc on the diagonal). In the game a cube's optical behaviour (focal length, beam splitter, lens, camera, screen, wall) is virtual and set by the level.
 
 ## Use
@@ -62,7 +62,7 @@ A cube whose tags are hidden (by a hand, by another cube) is kept for *Keep hidd
 
 Modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging source and every mirror cube can carry a (virtual) spherical mirror with its own focal length, so the order of the mirrors shapes the beam - focus it, spread it, collimate it.
 
-- **Cubes:** #0 the source ([laser holder](https://closer.ram.eemcs.utwente.nl/cad-generators/game-tiles.html)), #1 the **wafer** (wafer holder: the disc stands along Y and faces +X), #2 the **reticle** (mask holder: a flat mirror on the diagonal with the mask in front, reflecting on its front only), #3-#7 mirrors (mirror holder): flat by default, each can get its own focal length in its panel (remembered in the browser).
+- **Cubes:** #0 the source ([laser holder](https://cls.eemcs.utwente.nl/cad-generators/game-tiles.html)), #1 the **wafer** (wafer holder: the disc stands along Y and faces +X), #2 the **reticle** (mask holder: a flat mirror on the diagonal with the mask in front, reflecting on its front only), #3-#7 mirrors (mirror holder): flat by default, each can get its own focal length in its panel (remembered in the browser).
 - The goal: bring the light from the source over the reticle onto the wafer, in a sharp spot. The wafer takes in what reaches it; the label under it shows how many rays land on it and how wide the spot is (mm). *Reticle pattern* (on by default, when a reticle is in view): every 2 s the mask changes to a new random pattern that blocks about half of the rays at the reticle (the source stays on). (The printed mask's real hole pattern is not known to the app.) Each exposure the reticle also tilts the light of a fan that reaches the wafer a little up or down, so it lands in the next of 10 rows on the wafer (2.5 mm apart, top to bottom, then again), as a scanner steps the wafer: over 20 s the mask patterns are printed row by row. Where rays land on the wafer is imprinted on it, in dots coloured like a rainbow from the top row (red) to the bottom (violet), stronger the longer they were exposed (full after 1 s); they fade away in 10 s, or at once with *Reset* or *Clear imprint* (tap the wafer).
 - Tap a cube to select it: its panel sets the role (laser, mirror, reticle, wafer, ignore), turns the tile, and has sliders for that cube's own settings (saved in the browser; *Defaults* resets that cube, *Default settings* in Settings resets all cubes and settings but keeps the camera calibration):
   - mirror: *Focal length*. The slider sets 1/f, so its middle is a flat mirror (f infinite); right is concave (focusing, down to f 25 mm), left convex (spreading). The focal length is written under each mirror.
@@ -77,7 +77,7 @@ Modelled on the mirrors of an EUV lithography machine: cube #0 is a diverging so
 
 ## Version
 
-The version (e.g. `EUV v38 (2026-12-21)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
+The version (e.g. `EUV v39 (2026-12-23)`) is shown on the start screen and at the end of the status line, so you can tell whether a phone has picked up the latest release (GitHub Pages takes a few minutes, and browsers cache the page).
 
 ## Run locally
 
